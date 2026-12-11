@@ -34,6 +34,11 @@ scp -q "$SRC"/*.py "$SRC"/plugin.yaml "$SSH_HOST:$DEST/"
 # `dashboard/` is what the web server discovers: manifest.json names the api
 # file, and without both there are no registration routes.
 scp -q "$SRC"/dashboard/manifest.json "$SRC"/dashboard/plugin_api.py "$SSH_HOST:$DEST/dashboard/"
+# `charm/` is a subpackage (with a bundled skill) that plugin_api.py imports;
+# without it the routes fail to mount. Replace it whole so a deleted file does
+# not linger, and leave local bytecode and macOS ._ metadata files behind.
+ssh "$SSH_HOST" "rm -rf $DEST/charm"
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -C "$SRC" --exclude=__pycache__ -cf - charm | ssh "$SSH_HOST" "tar -xf - -C $DEST"
 
 # Stale bytecode from a previous version outlives the source it came from.
 ssh "$SSH_HOST" "rm -rf $DEST/__pycache__ $DEST/dashboard/__pycache__"
