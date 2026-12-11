@@ -36,6 +36,9 @@ FetchContent_Declare(minimp3
     GIT_TAG master
     GIT_SHALLOW TRUE)
 
+# cJSON 1.7.18 still asks for CMake 2.8, which CMake 4 refuses to configure.
+# Its build works unchanged under newer policies.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(lvgl cjson)
 FetchContent_GetProperties(minimp3)
 if(NOT minimp3_POPULATED)
