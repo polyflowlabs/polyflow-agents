@@ -39,3 +39,28 @@ jobs:
 
       - name: Test
         run: npm test -- --ci
+
+  charm:
+    name: Charm (bridge, gate, simulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install SDL2 and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsdl2-dev
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet fastapi httpx "uvicorn[standard]"
+
+      - name: Gate, triage, bridge and Hermes client checks
+        run: .venv/bin/python scripts/charm-check.py
+
+      - name: Build the simulator
+        run: |
+          cmake -S charm/sim -B charm/sim/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build charm/sim/build -j
+
+      - name: Device against the bridge, end to end
+        run: .venv/bin/python scripts/charm-sim-smoke.py

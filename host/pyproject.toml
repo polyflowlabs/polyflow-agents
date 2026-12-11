@@ -46,7 +46,7 @@ polyflow_agents_push = "polyflow_agents_push.cli:main"
 # the web server loads `plugin_api.py` by file path, and making it importable
 # would put a module named `dashboard` on the path of every process that loads
 # this plugin.
-packages = ["polyflow_agents_push"]
+packages = ["polyflow_agents_push", "polyflow_agents_push.charm"]
 
 [tool.setuptools.package-data]
-polyflow_agents_push = ["plugin.yaml", "dashboard/manifest.json", "dashboard/plugin_api.py"]
+polyflow_agents_push = ["plugin.yaml", "dashboard/manifest.json", "dashboard/plugin_api.py", "charm/skills/charm-triage/SKILL.md"]

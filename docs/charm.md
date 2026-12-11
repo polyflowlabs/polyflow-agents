@@ -1,6 +1,10 @@
 # Charm — a wearable front end for the same agents
 
-**Status:** design. Nothing here is built yet. It describes a second front end
+**Status:** the software runs in a simulator; no hardware yet. The bridge,
+attention gate, triage parsing and Hermes client are in
+`host/polyflow_agents_push/charm/`. The device core and a desktop simulator are
+in `charm/` ([charm/README.md](../charm/README.md) shows how to run both
+locally). The ESP32-S3 board target waits for the prototype boards. This doc describes a second front end
 for the Hermes stack the app already uses: a **dedicated device of our own
 design**, with its own cellular, a camera and haptics. It is prototyped first
 on off-the-shelf ESP32-S3 boards. It also describes the host-side work that
@@ -436,6 +440,13 @@ A hardware track runs alongside, independent of C1–C4 until the two meet:
 | **H2** | Rev A board, assembled. Firmware from C1–C4 runs on it with a board config change | The custom device works |
 | **H3** | Antenna tuning, a 3D-printed enclosure, battery-life measurements | It can live in a pocket |
 | H4 | Rev B: smaller, final enclosure | It is a charm |
+
+**Where this stands:** C0, and the host side of C2–C4, are built and tested
+against the simulator: the WebSocket route, push-to-talk and typed turns with
+TTS, approval and clarify cards with revoke, the gate, the `charm-triage` skill
+and cron triage. The device side of C2–C4 runs in `charm-sim`, the same portable
+core the board will use. What remains is C1 (the ESP-IDF HAL on real hardware),
+C5 and the H track.
 
 C0 comes first because it is cheap and it decides between a socket and
 long-poll. That choice shapes both ends. H0 can start as soon as the LILYGO

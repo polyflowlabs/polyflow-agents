@@ -1,0 +1,178 @@
+"""Where the charm keeps things, and how processes hand work to each other.
+
+Everything is on disk under the *process* Hermes home, for the reason
+`devices.py` spells out: the plugin's faces run in different processes. Cron
+delivery arrives in the messaging gateway, hooks fire in `hermes serve`, and
+the bridge lives in the web server. A proposal from any of them has to reach
+the bridge, so it is dropped as a file into `inbox/` and the bridge picks it up.
+
+Layout:
+
+    <home>/polyflow_agents_push/charm/
+        config.json     hermes credentials, device tokens, gate settings (0600)
+        gate.json       the attention gate's state (see gate.py)
+        gate.lock       flock for gate.json
+        inbox/          one JSON file per proposal or revocation
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import secrets
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+try:
+    import fcntl
+except ImportError:  # Windows: single-process use only.
+    fcntl = None  # type: ignore[assignment]
+
+from .. import devices
+
+logger = logging.getLogger(__name__)
+
+
+def root() -> Path:
+    override = os.environ.get("POLYFLOW_CHARM_HOME", "").strip()
+
+    if override:
+        return Path(override)
+
+    return devices._hermes_home() / devices.STORE_DIRNAME / "charm"
+
+
+def ensure_root() -> Path:
+    path = root()
+    (path / "inbox").mkdir(parents=True, exist_ok=True)
+
+    return path
+
+
+def write_json_atomic(path: Path, data: Any, *, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def read_json(path: Path, default: Any) -> Any:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError):
+        logger.warning("[charm] unreadable %s; starting from empty", path, exc_info=True)
+
+        return default
+
+
+@contextlib.contextmanager
+def locked(name: str) -> Iterator[None]:
+    """An exclusive lock across processes. Held only for a read-modify-write."""
+    path = ensure_root() / f"{name}.lock"
+
+    with open(path, "a+") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+# ── Config ───────────────────────────────────────────────────────────────────
+
+
+def config_path() -> Path:
+    return root() / "config.json"
+
+
+def load_config() -> Dict[str, Any]:
+    data = read_json(config_path(), {})
+
+    return data if isinstance(data, dict) else {}
+
+
+def save_config(config: Dict[str, Any]) -> None:
+    # Holds a Hermes credential and device tokens: owner-only.
+    write_json_atomic(config_path(), config, mode=0o600)
+
+
+def pair_device(device_id: str, label: str = "") -> str:
+    """Mint (or rotate) the token a device presents in its `hello`."""
+    token = secrets.token_urlsafe(24)
+
+    with locked("config"):
+        config = load_config()
+        config.setdefault("devices", {})[device_id] = {"token": token, "label": label, "pairedAt": int(time.time())}
+        save_config(config)
+
+    return token
+
+
+# ── Inbox ────────────────────────────────────────────────────────────────────
+
+
+def drop(item: Dict[str, Any]) -> Optional[Path]:
+    """Hand a proposal or revocation to the bridge, from any process.
+
+    Never raises: callers are hooks and delivery paths that must not fail
+    because the charm is not set up.
+    """
+    try:
+        inbox = ensure_root() / "inbox"
+        name = f"{time.time_ns():020d}-{secrets.token_hex(4)}.json"
+        tmp = inbox / f".{name}"
+
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(item, handle)
+        os.replace(tmp, inbox / name)
+
+        return inbox / name
+    except Exception:
+        logger.warning("[charm] could not drop into the inbox", exc_info=True)
+
+        return None
+
+
+def take_all() -> List[Dict[str, Any]]:
+    """Everything waiting, oldest first, removed as it is read."""
+    inbox = root() / "inbox"
+
+    try:
+        names = sorted(p for p in os.listdir(inbox) if p.endswith(".json") and not p.startswith("."))
+    except FileNotFoundError:
+        return []
+
+    items: List[Dict[str, Any]] = []
+
+    for name in names:
+        path = inbox / name
+
+        try:
+            with open(path, encoding="utf-8") as handle:
+                item = json.load(handle)
+            if isinstance(item, dict):
+                items.append(item)
+        except (OSError, ValueError):
+            logger.warning("[charm] dropping unreadable inbox item %s", name)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+    return items

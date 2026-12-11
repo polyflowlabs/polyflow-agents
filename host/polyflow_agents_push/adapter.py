@@ -32,6 +32,9 @@ from collections import deque
 from typing import Any, Dict, List, Optional
 
 from . import artifacts, devices, push
+from .charm import protocol as charm_protocol
+from .charm import store as charm_store
+from .charm import triage as charm_triage
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +91,23 @@ def _on_approval_request(**kwargs: Any) -> None:
 
     command = str(kwargs.get("command") or "").strip()
 
+    if _charm_enabled():
+        request_id = str(kwargs.get("request_id") or "")
+        # The same key the bridge uses for approvals raised in its own turns,
+        # so one approval is one card however many paths report it.
+        charm_store.drop(
+            {
+                "title": charm_protocol.approval_title(kwargs.get("description")),
+                "body": command or str(kwargs.get("description") or "A command needs your approval"),
+                "urgency": "now",
+                "kind": "approval",
+                "actions": ["approve", "deny"],
+                "dedupe_key": f"approval:{request_id}",
+                "source": "approval",
+                "ref": {"request_id": request_id, "session_id": str(kwargs.get("session_id") or "")},
+            }
+        )
+
     push.notify(
         kind="approvals",
         title="Approval needed",
@@ -106,6 +126,9 @@ def _on_approval_response(**kwargs: Any) -> None:
     Sent data-only so the app can dismiss a banner it may still be showing. The
     phone cannot know an approval was resolved on the desktop any other way.
     """
+    if _charm_enabled() and kwargs.get("request_id"):
+        charm_store.drop({"revoke": f"approval:{kwargs.get('request_id')}"})
+
     push.notify(
         kind="approvals",
         title="",
@@ -538,6 +561,19 @@ def _push_cron_delivery(chat_id: str, text: str, *, flush: float) -> None:
     turn and no session; its push opens nothing.
     """
     job, body = _split_cron_wrapper(text)
+
+    # A charm-triage run answers in JSON for the attention gate, not prose for a
+    # lock screen (docs/charm.md §5.2). Its proposals go to the charm; nothing is
+    # pushed, because an empty sweep is the common, correct outcome.
+    is_triage, proposals = charm_triage.parse(body, source=job["name"] or "triage")
+
+    if is_triage:
+        for proposal in proposals:
+            charm_store.drop(proposal.to_dict())
+        logger.info("[polyflow_agents_push] triage run delivered %d proposal(s) to the charm", len(proposals))
+
+        return
+
     turn = _recall_cron_turn(body)
     session_id = str(turn["session_id"]) if turn else ""
     job_id = job["id"] or _cron_job_id_of(session_id)
@@ -584,6 +620,14 @@ def _split_cron_wrapper(text: str) -> tuple[Dict[str, str], str]:
         },
         body,
     )
+
+
+def _charm_enabled() -> bool:
+    """Whether this host has a charm set up. Without one, hooks stay as they were."""
+    try:
+        return charm_store.config_path().exists()
+    except Exception:
+        return False
 
 
 def _safe(callback: Any) -> Any:

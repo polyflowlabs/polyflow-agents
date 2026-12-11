@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""The charm's host half, without a Hermes or a device (docs/charm.md).
+
+Two parts:
+
+1. **Rules** (stdlib only): the attention gate and the triage parser. These
+   are the behaviours that decide whether someone gets interrupted, so each
+   rule in gate.py §1–§6 has a case here.
+2. **The wire** (needs fastapi + httpx): the real router, loaded by file path
+   the way `hermes serve` loads it, driven over a WebSocket with `FakeHermes`
+   behind it: hello and auth, cards on raise, a voice turn with speech, an
+   approval answered from the device, a hook dropping a card from "another
+   process", and a cron triage run that must not become a phone push.
+
+    python3 scripts/charm-check.py
+    uv run --with fastapi --with httpx python3 scripts/charm-check.py
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+PLUGIN = REPO / "host" / "polyflow_agents_push"
+PREFIX = "/api/plugins/polyflow_agents_push"
+
+HOME = Path(tempfile.mkdtemp(prefix="charm-check-"))
+os.environ["HERMES_HOME"] = str(HOME)
+os.environ.pop("POLYFLOW_CHARM_HOME", None)
+
+failures: list[str] = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    print(f"  {'ok ' if condition else 'FAIL'} {name}" + (f"  ({detail})" if detail and not condition else ""))
+    if not condition:
+        failures.append(name)
+
+
+def load_package():
+    """The plugin as the synthetic package plugin_api.py builds, so relative
+    imports resolve the same way they do under Hermes."""
+    name = "polyflow_agents_push_plugin"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, PLUGIN / "__init__.py", submodule_search_locations=[str(PLUGIN)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+
+    return (
+        importlib.import_module(f"{name}.charm.gate"),
+        importlib.import_module(f"{name}.charm.triage"),
+        importlib.import_module(f"{name}.charm.store"),
+    )
+
+
+def fresh_state(store) -> None:
+    root = store.ensure_root()
+    for item in root.glob("gate.json"):
+        item.unlink()
+    for item in (root / "inbox").glob("*.json"):
+        item.unlink()
+
+
+def noon(_now: float = 0.0) -> time.struct_time:
+    return time.struct_time((2026, 12, 11, 12, 0, 0, 4, 345, 0))
+
+
+def at(hour: int, minute: int = 0):
+    return lambda _now: time.struct_time((2026, 12, 11, hour, minute, 0, 4, 345, 0))
+
+
+def rules() -> None:
+    gate_mod, triage, store = load_package()
+    Gate, Proposal = gate_mod.Gate, gate_mod.Proposal
+    T = 1_800_000_000.0
+
+    print("gate")
+    fresh_state(store)
+    g = Gate({"quiet_start": None, "quiet_end": None}, localtime=noon)
+    first = g.submit(Proposal(title="Leave now", urgency="now", dedupe_key="k1"), T)
+    again = g.submit(Proposal(title="Leave now", urgency="now", dedupe_key="k1"), T + 60)
+    check("a proposal becomes a card", first.card is not None and first.tier == "now")
+    check("the same dedupe_key is one card", again.tier == "drop" and again.reason == "duplicate")
+
+    expired = g.submit(Proposal(title="Old", dedupe_key="k2", expires_at=T - 1), T)
+    check("an expired proposal is dropped", expired.tier == "drop")
+
+    fresh_state(store)
+    g = Gate({"quiet_start": None, "quiet_end": None, "budget_per_hour": 2}, localtime=noon)
+    tiers = [g.submit(Proposal(title=f"n{i}", urgency="now", dedupe_key=f"n{i}"), T + i).tier for i in range(3)]
+    check("the third `now` in an hour is demoted to glance", tiers == ["now", "now", "glance"], str(tiers))
+    approval = g.submit(Proposal(title="Approve?", kind="approval", actions=("approve", "deny"), dedupe_key="a1"), T + 5)
+    check("approvals are always `now` and outside the budget", approval.tier == "now")
+    later = g.submit(Proposal(title="n9", urgency="now", dedupe_key="n9"), T + 3601)
+    check("the budget recovers after an hour", later.tier == "now")
+
+    fresh_state(store)
+    g = Gate({"quiet_start": "22:00", "quiet_end": "07:00"}, localtime=at(23, 30))
+    quiet = g.submit(Proposal(title="q", urgency="now", dedupe_key="q1"), T)
+    q_approval = g.submit(Proposal(title="a", kind="approval", dedupe_key="qa"), T)
+    check("quiet hours (across midnight) demote `now` to glance", quiet.tier == "glance" and "quiet" in quiet.reason)
+    check("approvals break quiet hours by default", q_approval.tier == "now")
+    g_day = Gate({"quiet_start": "22:00", "quiet_end": "07:00"}, localtime=at(12))
+    check("quiet hours end", not g_day.in_quiet_hours(T))
+    dnd = Gate({"quiet_start": None, "quiet_end": None}, localtime=noon).submit(
+        Proposal(title="d", urgency="now", dedupe_key="d1"), T, dnd=True
+    )
+    check("device DND demotes `now`", dnd.tier == "glance" and dnd.reason == "do not disturb")
+
+    fresh_state(store)
+    g = Gate({"quiet_start": None, "quiet_end": None, "snooze_s": 600}, localtime=noon)
+    card = g.submit(Proposal(title="g", urgency="glance", dedupe_key="g1"), T).card
+    check("a glance card waits in the queue", [c["id"] for c in g.pending(("glance",), T)] == [card["id"]])
+    g.mark(card["id"], "snoozed", T)
+    check("a snoozed card leaves the queue", g.pending(("glance",), T + 10) == [])
+    check("and comes back after the snooze", [c["id"] for c in g.pending(("glance",), T + 601)] == [card["id"]])
+    g.mark(card["id"], "dismissed", T + 700)
+    check("a dismissed card is gone", g.pending(("glance",), T + 701) == [])
+    check("dismissals are counted per source", g.feedback().get("agent", {}).get("dismissed") == 1)
+
+    timed = g.submit(Proposal(title="t", dedupe_key="t1", expires_at=T + 100), T).card
+    check("a queued card expires", g.expire(T + 101) == [timed["id"]])
+    keyed = g.submit(Proposal(title="r", dedupe_key="rk"), T).card
+    check("revoke by key closes the card", g.revoke_key("rk", T) == [keyed["id"]])
+
+    fresh_state(store)
+    morning = Gate({"quiet_start": None, "quiet_end": None, "digest_times": ["08:00"]}, localtime=at(7, 59))
+    held = morning.submit(Proposal(title="d", urgency="digest", dedupe_key="dg"), T).card
+    check("a digest card is held", morning.pending(("glance",), T) == [] and held["tier"] == "digest")
+    check("nothing releases before the digest time", morning.release_digest(T) == [])
+    after = Gate({"quiet_start": None, "quiet_end": None, "digest_times": ["08:00"]}, localtime=at(8, 1))
+    released = after.release_digest(T + 120)
+    check("the digest releases into glance at its time", [c["id"] for c in released] == [held["id"]])
+    check("and only once per slot", after.release_digest(T + 180) == [])
+
+    fresh_state(store)
+    g = Gate({"quiet_start": None, "quiet_end": None, "max_queued": 3}, localtime=noon)
+    for i in range(5):
+        g.submit(Proposal(title=f"q{i}", dedupe_key=f"cap{i}"), T + i)
+    check("the glance queue is bounded, oldest out", [c["title"] for c in g.pending(("glance",), T + 10)] == ["q2", "q3", "q4"])
+
+    p = Proposal(title="x" * 200, actions=("approve", "launch_missiles", "done", "snooze"), urgency="panic")
+    check("titles are clamped", len(p.title) <= 60)
+    check("unknown actions and urgencies are not shown", p.actions == ("approve", "done") and p.urgency == "glance")
+
+    print("triage")
+    good = json.dumps(
+        {
+            "type": "charm.triage",
+            "items": [
+                {"title": "Leave in 10", "urgency": "now", "dedupe_key": "cal:1", "expires_at": "2026-12-11T15:30:00-05:00"},
+                {"body": "no title"},
+            ],
+        }
+    )
+    is_triage, items = triage.parse(good)
+    check("a marked JSON answer is triage", is_triage and len(items) == 1)
+    check("an ISO deadline becomes an epoch", items and abs(items[0].expires_at - 1797021000.0) < 1)
+    check("a fenced answer is read", triage.parse(f"Here you go:\n```json\n{good}\n```")[0])
+    check("empty items is triage with nothing to show", triage.parse('{"type":"charm.triage","items":[]}') == (True, []))
+    check("prose is not triage", triage.parse("You have two meetings today.") == (False, []))
+    check("unmarked JSON is not triage", triage.parse('{"items":[{"title":"x"}]}') == (False, []))
+    many = {"type": "charm.triage", "items": [{"title": f"i{i}"} for i in range(9)]}
+    check("at most five items", len(triage.parse(json.dumps(many))[1]) == 5)
+
+
+def wire() -> None:
+    try:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+    except ImportError:
+        print("wire: skipped (needs fastapi and httpx)")
+        return
+
+    print("wire")
+    gate_mod, triage, store = load_package()
+    fresh_state(store)
+    store.save_config(
+        {
+            "fake_hermes": True,
+            "hermes": {"transcript": "please delete the old builds"},
+            "devices": {"sim": {"token": "t0k"}},
+            "gate": {"quiet_start": None, "quiet_end": None},
+        }
+    )
+
+    spec = importlib.util.spec_from_file_location("polyflow_agents_push_plugin_api", PLUGIN / "dashboard" / "plugin_api.py")
+    api = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = api
+    spec.loader.exec_module(api)
+    api.charm_bridge.reset_bridge()
+
+    app = FastAPI()
+    app.include_router(api.router, prefix=PREFIX)
+    client = TestClient(app)
+
+    def recv_until(ws, kind, limit=40):
+        seen = []
+        for _ in range(limit):
+            message = ws.receive()
+            if message.get("bytes") is not None:
+                seen.append(("bytes", message["bytes"][0]))
+                continue
+            frame = json.loads(message["text"])
+            seen.append(frame["type"])
+            if frame["type"] == kind:
+                return frame, seen
+        raise AssertionError(f"no {kind} in {seen}")
+
+    with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "v": 1, "device_id": "sim", "token": "nope"}))
+        refused = json.loads(ws.receive_text())
+        check("a bad token is refused", refused["type"] == "error" and "token" in refused["message"])
+
+    with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "v": 99, "device_id": "sim", "token": "t0k"}))
+        check("a protocol version mismatch is refused", "unsupported" in json.loads(ws.receive_text())["message"])
+
+    r = client.post(f"{PREFIX}/charm/proposals", json={"title": "Package arrived", "urgency": "glance", "dedupe_key": "pkg"})
+    check("a proposal posted while nobody is connected is queued", r.status_code == 200 and r.json()["card"]["tier"] == "glance")
+
+    with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "v": 1, "device_id": "sim", "token": "t0k", "fw": "test"}))
+        welcome = json.loads(ws.receive_text())
+        check("hello is answered with welcome", welcome["type"] == "welcome" and welcome["v"] == 1)
+
+        ws.send_text(json.dumps({"type": "state", "raised": True}))
+        card, _ = recv_until(ws, "card")
+        check("raising the device delivers queued glance cards", card["title"] == "Package arrived")
+        check("the device never sees `why`", "why" not in card)
+        ws.send_text(json.dumps({"type": "card.action", "id": card["id"], "action": "done"}))
+
+        now = client.post(f"{PREFIX}/charm/proposals", json={"title": "Leave now", "urgency": "now", "dedupe_key": "leave"})
+        pushed, _ = recv_until(ws, "card")
+        check("a `now` card is pushed immediately", pushed["title"] == "Leave now" and now.json()["delivered"])
+
+        dup = client.post(f"{PREFIX}/charm/proposals", json={"title": "Leave now", "urgency": "now", "dedupe_key": "leave"})
+        check("a duplicate is not delivered twice", dup.json()["delivered"] is False)
+
+        # A voice turn the fake answers by halting on an approval.
+        ws.send_text(json.dumps({"type": "ptt.start", "sample_rate": 16000}))
+        listening, _ = recv_until(ws, "turn")
+        check("push-to-talk starts listening", listening["state"] == "listening")
+        for _ in range(10):
+            ws.send_bytes(bytes([0x01]) + b"\x00\x00" * 1600)
+        ws.send_text(json.dumps({"type": "ptt.end"}))
+        heard, _ = recv_until(ws, "turn")
+        while heard.get("heard") is None:
+            heard, _ = recv_until(ws, "turn")
+        check("the transcript comes back while thinking", heard["heard"] == "please delete the old builds")
+        approval, _ = recv_until(ws, "card")
+        check("an approval mid-turn is a card with approve/deny", approval["kind"] == "approval" and approval["actions"] == ["approve", "deny"])
+        ws.send_text(json.dumps({"type": "card.action", "id": approval["id"], "action": "approve"}))
+        speaking, seen = recv_until(ws, "turn")
+        while speaking["state"] != "speaking":
+            speaking, more = recv_until(ws, "turn")
+            seen += more
+        check("approving lets the turn finish", "removed" in speaking["text"])
+        check("the approval card is revoked once answered", "card.revoke" in seen)
+        start, _ = recv_until(ws, "say.start")
+        check("the reply is spoken", start["mime"] == "audio/wav" and start["bytes"] > 1000)
+        end, seen = recv_until(ws, "say.end")
+        check("speech arrives as tagged binary frames", ("bytes", 0x03) in seen)
+        done, _ = recv_until(ws, "turn")
+        check("the turn ends", done["state"] == "done")
+
+        # A hook in another process (pre_approval_request in `hermes serve`).
+        os.environ.setdefault("HERMES_HOME", str(HOME))
+        adapter = importlib.import_module("polyflow_agents_push_plugin.adapter")
+        adapter.push.notify = lambda **_: None  # no Expo in a check
+        adapter._on_approval_request(command="git push --force", request_id="r-77", session_id="s1", surface="gateway")
+        hooked, _ = recv_until(ws, "card", limit=60)
+        check("an approval from any session reaches the charm", hooked["kind"] == "approval" and "force" in hooked["body"])
+        adapter._on_approval_response(request_id="r-77", choice="once")
+        revoked, _ = recv_until(ws, "card.revoke", limit=60)
+        check("answered elsewhere → revoked on the charm", revoked["id"] == hooked["id"])
+
+        pushed_texts = []
+        adapter.push.notify = lambda **kw: pushed_texts.append(kw)
+        triage_out = json.dumps({"type": "charm.triage", "items": [{"title": "Flight delayed", "urgency": "now", "dedupe_key": "fl1"}]})
+        adapter._push_cron_delivery("x", f"Cronjob Response: charm sweep\n-----\n\n{triage_out}", flush=0.0)
+        swept, _ = recv_until(ws, "card", limit=60)
+        check("a cron triage run becomes a charm card", swept["title"] == "Flight delayed")
+        check("and is not pushed to the phone as JSON", pushed_texts == [])
+        adapter._push_cron_delivery("x", "Cronjob Response: backup\n-----\n\nBackup finished.", flush=0.0)
+        check("ordinary cron output still pushes", len(pushed_texts) == 1)
+
+        status = client.get(f"{PREFIX}/charm/status").json()
+        check("status lists the device without its token", status["devices"][0]["id"] == "sim" and "t0k" not in json.dumps(status))
+
+    api.charm_bridge.reset_bridge()
+
+
+def client() -> None:
+    """The real `HermesClient` (and the stdlib WebSocket client under it)
+    against a stand-in `hermes serve`: same routes, same JSON-RPC framing and
+    event shapes as the app's client reads (src/backends/hermes/)."""
+    try:
+        import asyncio
+        import socket
+        import threading
+
+        import uvicorn
+        from fastapi import FastAPI, Request, WebSocket
+    except ImportError:
+        print("client: skipped (needs fastapi and uvicorn)")
+        return
+
+    print("client")
+    # `from __future__ import annotations` makes FastAPI resolve these from
+    # module globals; imported inside this function they would read as query params.
+    globals().update(Request=Request, WebSocket=WebSocket)
+    hermes = importlib.import_module("polyflow_agents_push_plugin.charm.hermes")
+    seen: dict = {"rpc": [], "auth": []}
+    app = FastAPI()
+
+    @app.post("/api/audio/transcribe")
+    async def transcribe(request: Request):
+        body = await request.json()
+        seen["auth"].append(request.headers.get("authorization"))
+        seen["profile"] = request.query_params.get("profile")
+        ok = body["mime_type"] == "audio/wav" and body["data_url"].startswith("data:audio/wav;base64,")
+        return {"ok": True, "transcript": "  turn on the lights  " if ok else ""}
+
+    @app.post("/api/audio/speak")
+    async def speak(request: Request):
+        return {"ok": True, "mime_type": "audio/mpeg", "data_url": "data:audio/mpeg;base64,SUQzAAAA"}
+
+    @app.websocket("/api/ws")
+    async def ws(socket_: WebSocket):
+        if socket_.query_params.get("token") != "secret":
+            await socket_.close(4401)
+            return
+        await socket_.accept()
+        approved = asyncio.Event()
+        while True:
+            try:
+                frame = json.loads(await socket_.receive_text())
+            except Exception:
+                return
+            seen["rpc"].append(frame["method"])
+            method, params, rid = frame["method"], frame.get("params") or {}, frame["id"]
+
+            def event(kind, payload):
+                return {"jsonrpc": "2.0", "method": "event", "params": {"type": kind, "session_id": "rt-1", "payload": payload}}
+
+            if method == "session.create":
+                await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"session_id": "rt-1", "stored_session_id": "st-1"}}))
+            elif method == "approval.respond":
+                await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"resolved": 1}}))
+                seen["choice"] = params.get("choice")
+                approved.set()
+            elif method == "prompt.submit":
+                seen["prompt"] = params
+                await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"status": "queued"}}))
+                await socket_.send_text(json.dumps(event("message.start", {})))
+                await socket_.send_text(json.dumps(event("approval.request", {"request_id": "ap-1", "command": "lights on"})))
+
+                async def finish():
+                    await approved.wait()
+                    for chunk in ("Lights ", "are on."):
+                        await socket_.send_text(json.dumps(event("message.delta", {"text": chunk})))
+                    await socket_.send_text(json.dumps(event("message.complete", {})))
+
+                asyncio.get_running_loop().create_task(finish())
+            else:
+                await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"message": f"unknown {method}"}}))
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+
+    async def scenario():
+        client_ = hermes.HermesClient({"url": f"http://127.0.0.1:{port}", "token": "secret", "profile": "charm"})
+        text = await client_.transcribe(hermes.pcm_to_wav(b"\x00\x00" * 1600))
+        spoken = await client_.speak("hi")
+        events = []
+
+        async def listener(kind, payload):
+            events.append((kind, payload))
+            if kind == "approval":
+                await client_.respond_approval(payload["request_id"], "once", payload.get("session_id"))
+
+        reply = await client_.run_turn("charm:sim", "turn on the lights", [], listener)
+        await client_.close()
+        return text, spoken, events, reply, client_.stored_session("charm:sim")
+
+    text, spoken, events, reply, stored = asyncio.run(scenario())
+    server.should_exit = True
+    thread.join(5)
+
+    check("transcribe sends a WAV data URL and trims the transcript", text == "turn on the lights")
+    check("REST carries the bearer token and the profile", seen["auth"] == ["Bearer secret"] and seen.get("profile") == "charm")
+    check("speak decodes the data URL", spoken == ("audio/mpeg", b"ID3\x00\x00\x00"))
+    check("a turn creates a session, then submits", seen["rpc"][:2] == ["session.create", "prompt.submit"])
+    check("submit goes to the runtime session id", seen.get("prompt", {}).get("session_id") == "rt-1")
+    check("approval events reach the listener with the stored id", events and events[0][0] == "approval" and events[0][1]["session_id"] == "st-1")
+    check("the approval answer is sent as a gateway choice", seen.get("choice") == "once")
+    check("deltas assemble into the reply", reply == "Lights are on.")
+    check("the conversation remembers its stored session", stored == "st-1")
+
+
+def main() -> int:
+    rules()
+    wire()
+    client()
+
+    if failures:
+        print(f"\n{len(failures)} failed")
+        return 1
+
+    print("\nall charm checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

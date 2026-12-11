@@ -1,0 +1,557 @@
+"""The bridge: one connection per device, translating the small device protocol
+(`protocol.py`) into Hermes turns and gate decisions (docs/charm.md §3–§5).
+
+Transport-agnostic: `serve()` takes anything with `recv/send_text/send_bytes`,
+so the same code runs behind FastAPI in `hermes serve`, behind the emulator's
+dev server, and in the checks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import time
+from typing import Any, Dict, List, Optional, Protocol, Tuple
+
+from . import protocol, store
+from .gate import Gate, Proposal
+from .hermes import HermesError, HermesPort, pcm_to_wav
+
+logger = logging.getLogger(__name__)
+
+HELLO_TIMEOUT_S = 10.0
+INBOX_POLL_S = 1.0
+HOUSEKEEPING_S = 30.0
+
+ACTION_TO_CHOICE = {"approve": "once", "deny": "deny"}
+
+
+class Transport(Protocol):
+    async def recv(self) -> Optional[Tuple[str, Any]]:
+        """('text', str) | ('bytes', bytes) | None when closed."""
+
+    async def send_text(self, text: str) -> None: ...
+
+    async def send_bytes(self, data: bytes) -> None: ...
+
+    async def close(self, code: int = 1000) -> None: ...
+
+
+class Device:
+    """One connected charm."""
+
+    def __init__(self, device_id: str, transport: Transport) -> None:
+        self.id = device_id
+        self.transport = transport
+        self.state: Dict[str, Any] = {"raised": False, "dnd": False, "battery": None, "charging": False}
+        self.sent_cards: set = set()
+        self.ptt: Optional[bytearray] = None
+        self.snap: Optional[bytearray] = None
+        self.images: List[bytes] = []
+        self.follow_up: Optional[Dict[str, Any]] = None
+        self.turn: Optional[asyncio.Task] = None
+        self.speech: Optional[asyncio.Task] = None
+        self.lock = asyncio.Lock()
+
+    async def send(self, kind: str, **fields: Any) -> None:
+        async with self.lock:
+            await self.transport.send_text(protocol.encode(kind, **fields))
+
+    async def send_raw(self, text: str) -> None:
+        async with self.lock:
+            await self.transport.send_text(text)
+
+    async def send_stream(self, stream: int, data: bytes) -> None:
+        async with self.lock:
+            await self.transport.send_bytes(protocol.tag(stream, data))
+
+
+class Bridge:
+    def __init__(
+        self,
+        hermes: HermesPort,
+        gate: Gate,
+        *,
+        device_tokens: Optional[Dict[str, str]] = None,
+        accent: str = "#7C5CFF",
+        require_token: bool = True,
+    ) -> None:
+        self.hermes = hermes
+        self.gate = gate
+        self.device_tokens = device_tokens or {}
+        self.accent = accent
+        self.require_token = require_token
+        self.devices: Dict[str, Device] = {}
+        self._background: Optional[asyncio.Task] = None
+        # Cards are routed to approvals by the gate's card id.
+        self._card_refs: Dict[str, Dict[str, Any]] = {}
+
+    # ── Lifecycle ────────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        """Start the inbox and housekeeping loop on the running event loop."""
+        if self._background is None or self._background.done():
+            self._background = asyncio.create_task(self._loop(), name="charm-bridge")
+
+    async def stop(self) -> None:
+        if self._background is not None:
+            self._background.cancel()
+        await self.hermes.close()
+
+    async def _loop(self) -> None:
+        last_housekeeping = 0.0
+
+        while True:
+            try:
+                await self.drain_inbox()
+
+                if time.monotonic() - last_housekeeping > HOUSEKEEPING_S:
+                    last_housekeeping = time.monotonic()
+                    await self.housekeeping()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("[charm] bridge loop iteration failed", exc_info=True)
+
+            await asyncio.sleep(INBOX_POLL_S)
+
+    async def drain_inbox(self) -> None:
+        for item in store.take_all():
+            if item.get("revoke"):
+                await self.revoke_key(str(item["revoke"]))
+            else:
+                try:
+                    await self.propose(Proposal.from_dict(item))
+                except (TypeError, ValueError):
+                    logger.warning("[charm] dropping malformed proposal %r", item)
+
+    async def housekeeping(self) -> None:
+        for card_id in self.gate.expire():
+            await self._broadcast_revoke(card_id)
+
+        if self.gate.release_digest():
+            for device in self.devices.values():
+                if device.state.get("raised"):
+                    await self.flush(device)
+
+    # ── Proposals ────────────────────────────────────────────────────────
+
+    def _any_dnd(self) -> bool:
+        return any(d.state.get("dnd") for d in self.devices.values())
+
+    async def propose(self, proposal: Proposal) -> Optional[Dict[str, Any]]:
+        decision = self.gate.submit(proposal, dnd=self._any_dnd())
+
+        if decision.card is None:
+            logger.info("[charm] dropped %r: %s", proposal.title, decision.reason)
+            return None
+
+        card = decision.card
+
+        if proposal.ref:
+            self._card_refs[card["id"]] = {"kind": proposal.kind, **proposal.ref}
+
+        for device in list(self.devices.values()):
+            if card["tier"] == "now" or (card["tier"] == "glance" and device.state.get("raised")):
+                await self._deliver(device, card)
+
+        return card
+
+    async def revoke_key(self, dedupe_key: str) -> None:
+        for card_id in self.gate.revoke_key(dedupe_key):
+            await self._broadcast_revoke(card_id)
+
+    async def _broadcast_revoke(self, card_id: str) -> None:
+        self._card_refs.pop(card_id, None)
+
+        for device in list(self.devices.values()):
+            if card_id in device.sent_cards:
+                device.sent_cards.discard(card_id)
+                await self._safe(device.send("card.revoke", id=card_id))
+
+    async def _deliver(self, device: Device, card: Dict[str, Any]) -> None:
+        if card["id"] in device.sent_cards:
+            return
+
+        device.sent_cards.add(card["id"])
+        await self._safe(device.send_raw(protocol.card_frame(card)))
+        self.gate.mark(card["id"], "delivered")
+
+    async def flush(self, device: Device) -> None:
+        tiers = ("now", "glance") if device.state.get("raised") else ("now",)
+
+        for card in self.gate.pending(tiers):
+            await self._deliver(device, card)
+
+    # ── A device connection ──────────────────────────────────────────────
+
+    async def serve(self, transport: Transport) -> None:
+        self.start()
+
+        try:
+            first = await asyncio.wait_for(transport.recv(), HELLO_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            await transport.close(4408)
+            return
+
+        device = await self._handshake(transport, first)
+
+        if device is None:
+            return
+
+        try:
+            await self._session(device)
+        finally:
+            if self.devices.get(device.id) is device:
+                del self.devices[device.id]
+            for task in (device.turn, device.speech):
+                if task is not None and not task.done():
+                    task.cancel()
+            logger.info("[charm] %s disconnected", device.id)
+
+    async def _handshake(self, transport: Transport, first: Any) -> Optional[Device]:
+        async def refuse(reason: str, code: int) -> None:
+            try:
+                await transport.send_text(protocol.encode("error", code=reason, message=reason))
+            finally:
+                await transport.close(code)
+
+        if not first or first[0] != "text":
+            await refuse("expected hello", 4400)
+            return None
+
+        try:
+            kind, hello = protocol.decode(first[1])
+        except protocol.ProtocolError as exc:
+            await refuse(str(exc), 4400)
+            return None
+
+        if kind != "hello":
+            await refuse("expected hello", 4400)
+            return None
+
+        if int(hello.get("v") or 0) != protocol.VERSION:
+            await refuse(f"protocol version {hello.get('v')} unsupported; bridge speaks {protocol.VERSION}", 4426)
+            return None
+
+        device_id = protocol.opt_str(hello, "device_id", 64) or ""
+
+        if device_id not in self.device_tokens:
+            # Paired after this bridge started (`polyflow_agents_push charm pair`).
+            devices = store.load_config().get("devices") or {}
+            self.device_tokens.update({did: str(d.get("token") or "") for did, d in devices.items()})
+
+        expected = self.device_tokens.get(device_id)
+        presented = str(hello.get("token") or "")
+
+        if self.require_token and not (expected and hmac.compare_digest(expected, presented)):
+            await refuse("unknown device or bad token", 4401)
+            return None
+
+        old = self.devices.get(device_id)
+
+        if old is not None:
+            await self._safe(old.transport.close(4409))
+
+        device = Device(device_id or "anonymous", transport)
+        device.state.update(
+            {
+                "battery": hello.get("battery"),
+                "charging": bool(hello.get("charging")),
+                "fw": protocol.opt_str(hello, "fw", 32),
+            }
+        )
+        self.devices[device.id] = device
+        logger.info("[charm] %s connected (fw %s)", device.id, device.state.get("fw"))
+
+        await device.send(
+            "welcome",
+            v=protocol.VERSION,
+            device_id=device.id,
+            server_time=int(time.time()),
+            accent=self.accent,
+        )
+        await self.flush(device)
+
+        return device
+
+    async def _session(self, device: Device) -> None:
+        while True:
+            message = await device.transport.recv()
+
+            if message is None:
+                return
+
+            try:
+                if message[0] == "text":
+                    kind, frame = protocol.decode(message[1])
+                    await self._on_frame(device, kind, frame)
+                else:
+                    stream, payload = protocol.split_binary(message[1])
+                    self._on_bytes(device, stream, payload)
+            except protocol.ProtocolError as exc:
+                await self._safe(device.send("error", code="protocol", message=str(exc)))
+
+    def _on_bytes(self, device: Device, stream: int, payload: bytes) -> None:
+        if stream == protocol.BIN_PTT_AUDIO and device.ptt is not None:
+            if len(device.ptt) + len(payload) <= protocol.PTT_MAX_BYTES:
+                device.ptt += payload
+        elif stream == protocol.BIN_SNAP_JPEG and device.snap is not None:
+            if len(device.snap) + len(payload) <= protocol.SNAP_MAX_BYTES:
+                device.snap += payload
+        else:
+            raise protocol.ProtocolError("unexpected binary frame")
+
+    async def _on_frame(self, device: Device, kind: str, frame: Dict[str, Any]) -> None:
+        if kind == "ping":
+            await device.send("pong", t=frame.get("t"))
+
+        elif kind == "state":
+            was_raised = bool(device.state.get("raised"))
+            for key in ("raised", "dnd", "charging"):
+                if key in frame:
+                    device.state[key] = bool(frame[key])
+            if "battery" in frame:
+                device.state["battery"] = frame["battery"]
+            if device.state.get("raised") and not was_raised:
+                await self.flush(device)
+
+        elif kind == "ptt.start":
+            if device.turn is not None and not device.turn.done():
+                await device.send("error", code="busy", message="a turn is already running")
+                return
+            self._stop_speech(device)
+            device.ptt = bytearray()
+            await device.send("turn", state="listening")
+
+        elif kind == "ptt.cancel":
+            device.ptt = None
+            await device.send("turn", state="done")
+
+        elif kind == "ptt.end":
+            pcm, device.ptt = device.ptt, None
+            if pcm is None:
+                return
+            if len(pcm) < protocol.PTT_SAMPLE_RATE * 2 // 4:  # under 250 ms
+                await device.send("turn", state="done", text="")
+                return
+            device.turn = asyncio.create_task(self._voice_turn(device, bytes(pcm)))
+
+        elif kind == "say.stop":
+            self._stop_speech(device)
+
+        elif kind == "snap.start":
+            device.snap = bytearray()
+
+        elif kind == "snap.end":
+            jpeg, device.snap = device.snap, None
+            if jpeg:
+                device.images.append(bytes(jpeg))
+                device.images = device.images[-3:]
+                await device.send("snap.ok", bytes=len(jpeg), queued=len(device.images))
+
+        elif kind == "text":
+            # A typed turn: the emulator's keyboard, or a canned reply on device.
+            if device.turn is None or device.turn.done():
+                text = protocol.clamp_text(frame.get("text"), 2000)
+                device.turn = asyncio.create_task(self._run_turn(device, text))
+
+        elif kind == "card.seen":
+            for card_id in frame.get("ids") or []:
+                self.gate.mark(str(card_id), "seen")
+
+        elif kind == "card.action":
+            await self._card_action(device, str(frame.get("id") or ""), str(frame.get("action") or ""), frame)
+
+        else:
+            raise protocol.ProtocolError(f"unknown frame type {kind!r}")
+
+    # ── Turns ────────────────────────────────────────────────────────────
+
+    async def _voice_turn(self, device: Device, pcm: bytes) -> None:
+        await device.send("turn", state="thinking")
+
+        try:
+            text = await self.hermes.transcribe(pcm_to_wav(pcm, protocol.PTT_SAMPLE_RATE))
+        except Exception as exc:
+            logger.warning("[charm] transcription failed", exc_info=True)
+            await device.send("turn", state="error", text=f"Couldn't hear that ({type(exc).__name__}).")
+            return
+
+        if not text:
+            await device.send("turn", state="done", text="")
+            return
+
+        await self._run_turn(device, text)
+
+    async def _run_turn(self, device: Device, text: str) -> None:
+        await device.send("turn", state="thinking", heard=protocol.clamp_text(text, 190))
+        prompt = text
+
+        if device.follow_up:
+            card = device.follow_up
+            device.follow_up = None
+
+            if card.get("kind") == "clarify":
+                # The next thing said after tapping a question is its answer,
+                # not a new turn: the agent is halted waiting for it.
+                await self.hermes.respond_clarify(str(card.get("request_id")), text)
+                await device.send("turn", state="done", text="Answered.")
+                return
+
+            prompt = f"(About the card \"{card.get('title')}\": {card.get('body')})\n{text}"
+
+        images, device.images = device.images, []
+
+        async def listener(kind: str, payload: Dict[str, Any]) -> None:
+            if kind == "approval":
+                await self.propose(
+                    Proposal(
+                        title=protocol.approval_title(payload.get("description")),
+                        body=str(payload.get("command") or payload.get("description") or "A command needs approval"),
+                        urgency="now",
+                        kind="approval",
+                        actions=("approve", "deny"),
+                        dedupe_key=f"approval:{payload.get('request_id')}",
+                        source="approval",
+                        ref={"request_id": payload.get("request_id"), "session_id": payload.get("session_id")},
+                    )
+                )
+            elif kind == "clarify":
+                await self.propose(
+                    Proposal(
+                        title="Question",
+                        body=str(payload.get("question") or "The agent has a question"),
+                        urgency="now",
+                        kind="clarify",
+                        actions=("more",),
+                        dedupe_key=f"clarify:{payload.get('request_id')}",
+                        source="clarify",
+                        ref={"request_id": payload.get("request_id")},
+                    )
+                )
+            elif kind == "status":
+                status = protocol.clamp_text(payload.get("text"), 80)
+                if status:
+                    await self._safe(device.send("turn", state="thinking", status=status))
+
+        try:
+            reply = await self.hermes.run_turn(f"charm:{device.id}", prompt, images, listener)
+        except (HermesError, asyncio.TimeoutError, ConnectionError) as exc:
+            logger.warning("[charm] turn failed: %s", exc)
+            await self._safe(device.send("turn", state="error", text="The agent didn't answer. Try again?"))
+            return
+
+        await device.send("turn", state="speaking", text=protocol.clamp_text(reply, 600))
+        device.speech = asyncio.create_task(self._speak(device, reply))
+
+    async def _speak(self, device: Device, text: str) -> None:
+        try:
+            spoken = await self.hermes.speak(text[:1200])
+        except Exception:
+            logger.warning("[charm] speech failed; caption only", exc_info=True)
+            spoken = None
+
+        if spoken:
+            mime, audio = spoken
+            await device.send("say.start", mime=mime, bytes=len(audio))
+            for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
+                await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
+            await device.send("say.end")
+
+        await device.send("turn", state="done")
+
+    def _stop_speech(self, device: Device) -> None:
+        if device.speech is not None and not device.speech.done():
+            device.speech.cancel()
+
+    # ── Card actions ─────────────────────────────────────────────────────
+
+    async def _card_action(self, device: Device, card_id: str, action: str, frame: Dict[str, Any]) -> None:
+        if action not in protocol.CARD_ACTIONS:
+            raise protocol.ProtocolError(f"unknown action {action!r}")
+
+        ref = self._card_refs.get(card_id) or {}
+
+        if action in ACTION_TO_CHOICE and ref.get("kind") == "approval":
+            try:
+                ok = await self.hermes.respond_approval(str(ref.get("request_id")), ACTION_TO_CHOICE[action], ref.get("session_id"))
+            except Exception:
+                logger.warning("[charm] approval answer failed", exc_info=True)
+                ok = False
+            if not ok:
+                await device.send("error", code="stale", message="That approval was already answered or expired.")
+            self.gate.mark(card_id, "acted")
+            await self._broadcast_revoke(card_id)
+            return
+
+        if action == "more":
+            card = self.gate.mark(card_id, "acted")
+            if ref.get("kind") == "clarify":
+                answer = protocol.clamp_text(frame.get("answer"), 500)
+                if answer:
+                    await self.hermes.respond_clarify(str(ref.get("request_id")), answer)
+                else:
+                    # Answer by voice: the next push-to-talk goes to the question.
+                    device.follow_up = {"kind": "clarify", "request_id": ref.get("request_id")}
+            elif card:
+                device.follow_up = {"title": card.get("title"), "body": card.get("body")}
+            await self._broadcast_revoke(card_id)
+            return
+
+        event = {"done": "acted", "dismiss": "dismissed", "snooze": "snoozed"}.get(action, "acted")
+        self.gate.mark(card_id, event)
+        device.sent_cards.discard(card_id)
+
+        for other in self.devices.values():
+            if other is not device and card_id in other.sent_cards:
+                other.sent_cards.discard(card_id)
+                await self._safe(other.send("card.revoke", id=card_id))
+
+    # ── Status ───────────────────────────────────────────────────────────
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "protocol": protocol.VERSION,
+            "devices": [{"id": d.id, **{k: v for k, v in d.state.items()}} for d in self.devices.values()],
+            "gate": self.gate.summary(),
+        }
+
+    @staticmethod
+    async def _safe(awaitable: Any) -> None:
+        try:
+            await awaitable
+        except Exception:
+            logger.debug("[charm] send to a device failed", exc_info=True)
+
+
+# ── One bridge per process ───────────────────────────────────────────────────
+
+_bridge: Optional[Bridge] = None
+
+
+def get_bridge() -> Bridge:
+    """The process-wide bridge, built from `config.json` on first use."""
+    global _bridge
+
+    if _bridge is None:
+        from .hermes import from_config
+
+        config = store.load_config()
+        tokens = {did: str(d.get("token") or "") for did, d in (config.get("devices") or {}).items()}
+        _bridge = Bridge(
+            from_config(config),
+            Gate(config.get("gate") or {}),
+            device_tokens=tokens,
+            accent=str(config.get("accent") or "#7C5CFF"),
+            require_token=not config.get("insecure_dev", False),
+        )
+
+    return _bridge
+
+
+def reset_bridge() -> None:
+    """For tests and for `config.json` changes: the next use rebuilds it."""
+    global _bridge
+    _bridge = None

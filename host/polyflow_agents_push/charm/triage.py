@@ -1,0 +1,95 @@
+"""Reading the triage skill's output (docs/charm.md §5.1).
+
+The `charm-triage` skill answers with a JSON object marked
+`"type": "charm.triage"`. Anything that is not exactly that is **not triage**
+and yields no proposals: a model that rambles must not become a banner, and
+an unrelated cron job whose output happens to be JSON must not be swallowed.
+
+The marker is what lets the cron delivery path tell a triage run from any other
+job without a second config: the platform sees only text.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from .gate import Proposal
+
+MARKER = "charm.triage"
+MAX_ITEMS = 5
+
+_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+
+
+def _parse_time(value: Any) -> Optional[float]:
+    if value in (None, ""):
+        return None
+
+    if isinstance(value, (int, float)):
+        return float(value)
+
+    try:
+        parsed = _dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+    if parsed.tzinfo is None:
+        parsed = parsed.astimezone()
+
+    return parsed.timestamp()
+
+
+def _extract(text: str) -> Optional[Dict[str, Any]]:
+    stripped = text.strip()
+    candidates = [stripped]
+    candidates += [m.group(1) for m in _FENCE.finditer(stripped)]
+
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+
+        if isinstance(data, dict) and data.get("type") == MARKER:
+            return data
+
+    return None
+
+
+def parse(text: str, *, source: str = "triage") -> Tuple[bool, List[Proposal]]:
+    """`(is_triage, proposals)`. Invalid items are skipped, not guessed at."""
+    data = _extract(str(text or ""))
+
+    if data is None:
+        return False, []
+
+    items = data.get("items")
+
+    if not isinstance(items, list):
+        return True, []
+
+    proposals: List[Proposal] = []
+
+    for item in items[:MAX_ITEMS]:
+        if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+            continue
+
+        actions = item.get("actions")
+
+        proposals.append(
+            Proposal(
+                title=str(item["title"]),
+                body=str(item.get("body") or ""),
+                urgency=str(item.get("urgency") or "glance"),
+                dedupe_key=str(item.get("dedupe_key") or ""),
+                actions=tuple(str(a) for a in actions) if isinstance(actions, list) else ("done", "snooze"),
+                expires_at=_parse_time(item.get("expires_at")),
+                source=str(item.get("source") or source),
+                why=str(item.get("why") or "")[:500],
+            )
+        )
+
+    return True, proposals
