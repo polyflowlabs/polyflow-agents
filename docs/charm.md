@@ -1,9 +1,10 @@
 # Charm — a wearable front end for the same agents
 
 **Status:** design. Nothing here is built yet. It describes a second front end
-for the Hermes stack the app already uses, on the Waveshare
-ESP32-S3-Touch-AMOLED-1.75 (the cased `-B` variant), and the host-side work
-that makes it proactive rather than only something you talk to.
+for the Hermes stack the app already uses: a **dedicated device of our own
+design**, with its own cellular, a camera and haptics. It is prototyped first
+on off-the-shelf ESP32-S3 boards. It also describes the host-side work that
+makes the device proactive rather than only something you talk to.
 
 It reuses the backend and the host plugin, and it adds two things: firmware for
 the device, and a **charm** face in `host/polyflow_agents_push/`. The firmware
@@ -41,21 +42,49 @@ and (d) receives a small number of well-timed, agent-initiated cards.
 
 - Always-on listening or ambient transcription (see §7).
 - Running any model on the device beyond wake-word detection (§7).
-- Working away from home Wi-Fi without a phone hotspot (§8).
+- Video. The camera takes stills for the agent to look at.
 - Chat history, settings or agent management. The phone app keeps those.
 
 ---
 
 ## 2. The hardware
 
-From Waveshare's wiki and product page. **Verify the audio parts against the
-schematic before writing drivers.** The listings agree on "dual mics and
-speaker" but not on which codec chips.
+A dedicated device with its own cellular connection and a camera does not exist
+off the shelf at charm size: the ready-made ESP32 cellular boards are 5–11 cm
+long, and the small Android options are phones or watches. So it is our own
+board, reached in three steps: prototype on dev boards, build a rev A board,
+then shrink it.
+
+### 2.1 Choices that drive the rest
+
+| Decision | Choice | Why |
+|---|---|---|
+| MCU | **ESP32-S3** with 8 MB PSRAM. On our own board, the **ESP32-S3-PICO-1-N8R8** (7 × 7 mm, flash and PSRAM in the package) | ESP-SR, LVGL, the camera driver and MicroLink (Tailscale) all target it. MicroLink needs PSRAM |
+| Cellular | **LTE Cat-1 bis, SIMCom SIM7670G / A7670** | MicroLink's cellular support covers the SIM7600 and SIM7670 families only. The smaller LTE-M parts (Nordic nRF91M1, about 12 × 11 mm; Murata Cat-M1, about 11 × 11 mm) would need a Tailscale path of our own (§8) |
+| Off-home reachability | **MicroLink**, a third-party Tailscale client for ESP-IDF, over Wi-Fi at home and over cellular PPP away from it | Keeps `hermes serve` off the public internet (architecture §5.1) |
+| Display | The same **1.75" 466 × 466 AMOLED (CO5300, CST9217 touch)** as the Waveshare dev board | The firmware written on the dev board carries over unchanged |
+| Camera | A small **DVP module** (OV2640 for size, OV5640 for autofocus) through `esp32-camera` | It produces JPEG in hardware. A still goes to the agent as an image attachment |
+| Haptics | **DRV2605L + a small LRA** | Fixes the dev board's biggest gap: a proactive device that can only chime is a device you mute |
+| Talk button | A physical side button | Push-to-talk without looking, the same as the Muse Charm |
+
+### 2.2 Prototype stack (now)
+
+Two boards, because no single dev board has everything. The firmware is one
+codebase with a board config per target.
+
+| Board | Gives us | Use it for |
+|---|---|---|
+| **Waveshare ESP32-S3-Touch-AMOLED-1.75** | The final display, touch, dual mics, speaker, IMU, RTC, PMIC | UI, push-to-talk, the bridge protocol, power baseline (milestones C1–C4) |
+| **LILYGO T-SIM7670G-S3** | ESP32-S3 + SIM7670G, with a MicroLink board preset | Cellular plus Tailscale bring-up, the Wi-Fi ↔ LTE handover, LTE power measurement (H0) |
+| An OV2640/OV5640 module on any ESP32-S3 board with a camera connector (the Waveshare ESP32-S3-A7670E-4G ships with an OV5640) | Camera | Capture → JPEG → image attachment, and settling the camera's pin budget (H0) |
+
+From the dev board's specs, so **verify the audio parts against its schematic
+before writing drivers**:
 
 | Part | What it is | What we use it for |
 |---|---|---|
-| ESP32-S3R8 | 2× Xtensa LX7 @ 240 MHz, Wi-Fi 4 + BLE 5, vector instructions | Everything; ESP-SR wake word runs on it |
-| 8 MB PSRAM / 16 MB flash | | LVGL frame buffers, audio ring buffers, TTS clip |
+| ESP32-S3R8 | 2× Xtensa LX7 @ 240 MHz, Wi-Fi 4 + BLE 5, vector instructions | Everything. ESP-SR wake word runs on it |
+| 8 MB PSRAM / 16 MB flash | | LVGL frame buffers, audio ring buffers, TTS clip, MicroLink buffers |
 | 1.75" AMOLED, 466 × 466, CO5300 over QSPI | Round, true black | Cards, avatar, waveform. Black pixels are off, so a mostly black UI saves power |
 | CST9217 touch (I²C, 2-point) | | Tap, long-press-to-talk, swipe to dismiss |
 | Dual microphone array (likely an ES7210 ADC) | Two mics, so beamforming and noise suppression are possible | Push-to-talk capture; ESP-SR AFE |
@@ -63,10 +92,40 @@ speaker" but not on which codec chips.
 | QMI8658 6-axis IMU | | **"Raised / picked up"** = the glance signal (§5.4) |
 | PCF85063 RTC | | Wall clock while asleep; quiet hours |
 | AXP2101 PMIC | Battery charge and fuel gauge | Battery %, charging state. The "No BAT" listing means you supply the LiPo |
-| microSD | | Optional: offline queue, logs |
 
-There is **no vibration motor**, so a chime and a wake-on-screen are the only
-ways to interrupt. That raises the bar for interrupting (§5.3).
+### 2.3 Rev A board (after the prototypes)
+
+A two-board stack in KiCad, assembled by JLCPCB or PCBWay: a **main board**
+(PICO-1, SIM7670G, PMIC, audio, IMU, haptics, SIM) and the **display** on its
+own FPC. Rev A is allowed to be thick. Rev B is where it shrinks.
+
+| Block | Part (starting point) | Note |
+|---|---|---|
+| MCU | ESP32-S3-PICO-1-N8R8 | Its pins are the tightest budget on the board. The QSPI display, I²S audio, the camera's DVP bus, the modem UART and I²C all compete for them. Do a pin map before layout |
+| Cellular | SIM7670G (or A7670) + nano-SIM, or a soldered MFF2 SIM | An IoT data SIM from an MVNO. MicroLink was tested on Soracom |
+| LTE antenna | Flex (FPC) antenna along the case wall, or a chip antenna on a ground-plane clearance | **The hardest part of the build** (§2.4) |
+| GNSS | The A7670 variant has it; the SIM7670G may need its own antenna | Optional. Useful for "leave by" proactive items |
+| Power | LiPo, around 500–1000 mAh, a charger with a fuel gauge, and a **modem rail that delivers ~2 A peaks** (MicroLink's own requirement) with bulk capacitance | The ESP's 3V3 rail cannot feed the modem |
+| Audio | Two PDM MEMS mics straight into the S3, plus an I²S class-D amp and a micro speaker. Or keep the dev board's codecs | PDM mics remove a codec and its pins |
+| Camera | OV2640 or OV5640 on an FPC | Placed for a lanyard or pocket-clip view |
+| Sensors | IMU with wrist and any-motion interrupts (QMI8658 or BMI270), RTC | The IMU's interrupt wakes the S3 |
+| Haptics | DRV2605L + LRA | |
+| I/O | USB-C (charging, flashing, console), side button, a reset/boot pad | |
+
+### 2.4 The hard parts, honestly
+
+1. **The LTE antenna.** US LTE uses low bands around 700 MHz. They want more
+   antenna length and ground plane than a 4 cm puck easily has, and a metal
+   case kills them. Plan for a plastic (or partly plastic) enclosure, a flex
+   antenna, and a cheap NanoVNA to tune it. A good antenna is what makes or
+   breaks battery life too, because a weak signal makes the modem transmit
+   harder.
+2. **Power.** Cat-1 draws far more than Wi-Fi when active. The device should be
+   on Wi-Fi whenever it is home, and keep the modem in sleep (PSM/eDRX) between
+   uses when it is not.
+3. **Certification.** A pre-certified modem module is what makes a personal
+   device reasonable to build. Selling one is a different project (FCC, carrier
+   approval).
 
 ### Firmware stack
 
@@ -78,6 +137,8 @@ ways to interrupt. That raises the bar for interrupting (§5.3).
   component and is the reason to use an S3 at all.
 - `esp_websocket_client`, `esp_http_client` and `esp_audio_codec` (MP3/AAC
   decode for the TTS reply) are first-party components.
+
+Add `esp32-camera`, the DRV2605 driver and MicroLink to that list.
 
 It lives in this repo under `charm/` with its own CI job (`idf.py build` in the
 `espressif/idf` container), for the same reason the host plugin does: the
@@ -141,7 +202,9 @@ second endpoint and no second secret.
 
 The charm holds a credential the same way the app does, provisioned once over
 BLE or a captive-portal setup page and stored in NVS (encrypted with
-flash encryption on). Token mode is simplest for a device with no keyboard.
+flash encryption on). It reaches the host over the tailnet: through MicroLink
+over Wi-Fi at home and over cellular PPP away from it. The tailnet IP is the
+same either way, so the bridge never knows which link carried the frame. Token mode is simplest for a device with no keyboard.
 **Open question:** does `auth_middleware` guard WebSocket upgrades on plugin
 routes, and does it accept a bearer header on the upgrade? If not, fall back to
 `/api/auth/ws-ticket` (what the app uses for `/api/ws`), or to HTTP long-poll
@@ -164,6 +227,7 @@ first frame. The device never sees a Hermes type.
 | `ptt.cancel` | Released too early, or swiped away |
 | `card.action {card_id, action}` | Tap on a card button (`approve`, `deny`, `more`, `done`, `snooze`) |
 | `card.seen {card_ids}` | Cards actually shown on a raised, lit screen. This feeds the gate |
+| `snap.start {card_id?}` then binary JPEG, then `snap.end` | A camera still. The bridge queues it as an image attachment on the next turn, so "what is this?" plus a photo is one turn |
 
 **Bridge → device**
 
@@ -260,8 +324,9 @@ device:
 2. **Expiry.** Drop anything whose `expires_at` has passed. Revoke a card when
    it expires while still shown.
 3. **Tier by urgency.**
-   - `now`: chime and wake the screen. Approvals and clarifies always land
-     here, because a turn is halted on them.
+   - `now`: a haptic tap (a chime on the dev board, which has no motor) and
+     wake the screen. Approvals and clarifies always land here, because a turn
+     is halted on them.
    - `glance`: queued silently and shown on the next raise (§5.4). Most good
      proactive items belong here.
    - `digest`: held for the morning or evening brief.
@@ -306,6 +371,8 @@ the corners do not exist.
 - **Card:** title, two lines of body, at most two action buttons at the bottom
   arc. Swipe left to dismiss, tap `more` to start a voice turn in that card's
   session.
+- **Camera:** a live viewfinder while the side button is double-pressed;
+  release to send the still with whatever you say next.
 - **Approval:** the command, truncated, with **Deny** and **Approve once** as
   buttons. "Always" stays phone-only on purpose: too consequential for a tap on
   a 1.75" screen.
@@ -335,7 +402,10 @@ the corners do not exist.
 | Risk | Severity | Mitigation |
 |---|---|---|
 | `auth_middleware` may not cover or accept WebSocket upgrades on plugin routes | High: blocks §3 as drawn | Spike first (C0). Fallbacks: `/api/auth/ws-ticket`; or long-poll `GET /charm/inbox` plus POSTs for audio |
-| Off-home connectivity: the ESP32 cannot run a Tailscale client | Medium | v1 is home Wi-Fi plus phone hotspot, with the phone or a subnet router on the tailnet. Do not expose `hermes serve` publicly to fix this |
+| MicroLink is beta, and its cellular path is slow at the default 115200 baud (~6.5 KB/s PPP measured on a SIM7600) | Medium | Opus-compressed push-to-talk audio is ~3 KB/s and a JPEG still is tens of KB, so it fits. Raise the UART baud. Fallback: the device opens an outbound TLS connection to a small relay that sits on the tailnet, so no Tailscale is needed on the device |
+| Only SIMCom Cat-1 modems are supported by MicroLink | Low | It is the right class for now. Moving to a smaller LTE-M part (nRF91M1) means taking the relay fallback above |
+| The LTE antenna in a small case (§2.4) | High: it decides range and battery life | Plastic enclosure, flex antenna, tune with a NanoVNA. Prototype the enclosure before rev B |
+| The ESP32-S3-PICO-1 runs out of pins (display + camera + audio + modem) | Medium | Pin map before layout. PDM mics save pins. If it still does not fit, an ESP32-P4 + ESP32-C6 pair has a MIPI camera port and many more pins, at a power cost |
 | Triage over-interrupts | Medium: it kills the product | The gate's budget and tiers (§5.3) hold regardless of what the model says. `why` logging. Start conservative |
 | Cron sweeps cost tokens around the clock | Medium | Sweep every 30–60 min, use a cheap model on the charm profile (cron jobs take `model`), and use `no_agent`/`script` jobs to pre-filter (did anything change?) before waking an LLM |
 | Battery: AMOLED plus Wi-Fi plus a speaker on a small LiPo | Medium | Mostly black UI. Wi-Fi modem sleep with a DTIM-aligned keepalive. Light sleep with an IMU wake. Measure in C1 |
@@ -357,5 +427,16 @@ the corners do not exist.
 | **C5** | Moments (morning brief, pre-event), standing tasks by voice, feedback into memory | It feels like it picks the moment |
 | C6 | Wake word (§7 v2) | Optional, after a battery measurement |
 
+A hardware track runs alongside, independent of C1–C4 until the two meet:
+
+| H | Deliverable | Proves |
+|---|---|---|
+| **H0** | On the LILYGO T-SIM7670G-S3: MicroLink over Wi-Fi, then over cellular, with a handover between the two. A camera still sent to the host | Off-home reachability, real throughput, LTE power draw |
+| **H1** | A pin map and power budget for the PICO-1 board. Schematic in KiCad | That one S3 can drive everything |
+| **H2** | Rev A board, assembled. Firmware from C1–C4 runs on it with a board config change | The custom device works |
+| **H3** | Antenna tuning, a 3D-printed enclosure, battery-life measurements | It can live in a pocket |
+| H4 | Rev B: smaller, final enclosure | It is a charm |
+
 C0 comes first because it is cheap and it decides between a socket and
-long-poll. That choice shapes both ends.
+long-poll. That choice shapes both ends. H0 can start as soon as the LILYGO
+board arrives.
