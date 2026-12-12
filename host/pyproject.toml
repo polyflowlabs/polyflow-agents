@@ -49,4 +49,4 @@ polyflow_agents_push = "polyflow_agents_push.cli:main"
 packages = ["polyflow_agents_push", "polyflow_agents_push.charm"]
 
 [tool.setuptools.package-data]
-polyflow_agents_push = ["plugin.yaml", "dashboard/manifest.json", "dashboard/plugin_api.py", "charm/skills/charm-triage/SKILL.md"]
+polyflow_agents_push = ["plugin.yaml", "dashboard/manifest.json", "dashboard/plugin_api.py", "charm/skills/charm-triage/SKILL.md", "charm/scripts/charm-sweep.sh"]

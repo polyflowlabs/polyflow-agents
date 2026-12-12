@@ -323,6 +323,23 @@ forwards whatever text arrives. The charm path parses the triage JSON and
 **treats anything else as zero items**. A model that rambles must not become a
 banner.
 
+**Turning the sweeps on.** One cron job, on a profile whose scheduler is
+running and which has the plugin enabled. It runs `charm/scripts/charm-sweep.sh`
+first, which prints the facts for the sweep (kanban tasks that need you, GitHub
+notifications, the next 12 hours of calendar, unread important mail, the
+weather) and skips any source that is not signed in on the host. The model then
+only judges that page. Copy the script into the profile's `scripts/` directory
+and the `charm-triage` skill into its `skills/` directory, then:
+
+```bash
+hermes -p PROFILE cron create "*/30 7-21 * * *" "This is a scheduled charm sweep. Follow the charm-triage skill exactly. …" \
+  --name charm-sweep --deliver polyflow_agents_push --skill charm-triage --script charm-sweep.sh
+```
+
+The scheduler looks for both in the profile that fires the job, not in the
+root `~/.hermes`. A job that cannot find its script still runs, and the model
+will go looking for it at length.
+
 ### 5.3 The attention gate (deterministic, in the plugin)
 
 Every proposal, from any source, goes through one function before it reaches the
