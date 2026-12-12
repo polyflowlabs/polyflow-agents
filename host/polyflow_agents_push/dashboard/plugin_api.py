@@ -50,7 +50,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,9 @@ devices = _sibling("devices")
 push = _sibling("push")
 artifacts = _sibling("artifacts")
 thumbnails = _sibling("thumbnails")
+charm_bridge = _sibling("charm.bridge")
+charm_gate = _sibling("charm.gate")
+charm_store = _sibling("charm.store")
 
 
 def _redacted(device: Dict[str, Any]) -> Dict[str, Any]:
@@ -1056,3 +1059,83 @@ async def open_share(token: str, download: bool = False) -> FileResponse:
         raise HTTPException(status_code=404, detail="no such share")
 
     return _serve(row, download=download)
+
+
+# ── Charm (docs/charm.md) ────────────────────────────────────────────────────
+
+
+class _FastAPITransport:
+    """The bridge's `Transport`, over a Starlette WebSocket."""
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self.ws = websocket
+
+    async def recv(self) -> Any:
+        try:
+            message = await self.ws.receive()
+        except (WebSocketDisconnect, RuntimeError):
+            return None
+
+        if message.get("type") == "websocket.disconnect":
+            return None
+        if message.get("text") is not None:
+            return ("text", message["text"])
+        if message.get("bytes") is not None:
+            return ("bytes", message["bytes"])
+
+        return None
+
+    async def send_text(self, text: str) -> None:
+        await self.ws.send_text(text)
+
+    async def send_bytes(self, data: bytes) -> None:
+        await self.ws.send_bytes(data)
+
+    async def close(self, code: int = 1000) -> None:
+        try:
+            await self.ws.close(code)
+        except RuntimeError:
+            pass
+
+
+@router.websocket("/charm/ws")
+async def charm_socket(websocket: WebSocket) -> None:
+    """One charm. The device authenticates in its `hello` frame with the token
+    `polyflow_agents_push charm pair` minted, whether or not the host's own
+    auth gate also covers this upgrade (docs/charm.md §3.2)."""
+    await websocket.accept()
+    await charm_bridge.get_bridge().serve(_FastAPITransport(websocket))
+
+
+@router.post("/charm/proposals")
+async def charm_propose(request: Request) -> Dict[str, Any]:
+    """Offer a card to the gate directly: for scripts, tests and the curious.
+
+    The body is a proposal (`charm/gate.py::Proposal`), or `{"revoke": key}`.
+    """
+    body = await request.json()
+
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="expected a JSON object")
+
+    bridge = charm_bridge.get_bridge()
+    bridge.start()
+
+    if body.get("revoke"):
+        await bridge.revoke_key(str(body["revoke"]))
+        return {"ok": True}
+
+    try:
+        proposal = charm_gate.Proposal.from_dict(body)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"not a proposal: {exc}") from exc
+
+    card = await bridge.propose(proposal)
+
+    return {"ok": True, "card": card, "delivered": card is not None}
+
+
+@router.get("/charm/status")
+async def charm_status() -> Dict[str, Any]:
+    """Connected charms and the gate's counters. No tokens, no credentials."""
+    return charm_bridge.get_bridge().status()

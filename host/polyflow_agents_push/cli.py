@@ -384,6 +384,43 @@ def uninstall(*, profiles: bool) -> int:
     return 0
 
 
+def charm(args: argparse.Namespace) -> int:
+    """`charm setup | pair | skill`: configure the wearable's bridge (docs/charm.md)."""
+    from .charm import store as charm_store
+
+    if args.charm_command == "setup":
+        with charm_store.locked("config"):
+            config = charm_store.load_config()
+            hermes = config.setdefault("hermes", {})
+
+            for key in ("url", "token", "username", "password", "provider", "profile"):
+                value = getattr(args, key)
+                if value is not None:
+                    hermes[key] = value
+
+            config["fake_hermes"] = bool(args.fake)
+            charm_store.save_config(config)
+
+        print(f"wrote {charm_store.config_path()} (mode 0600)")
+        print("restart `hermes serve` so the bridge picks it up, then pair a device:")
+        print("  polyflow_agents_push charm pair <device-id>")
+
+        return 0
+
+    if args.charm_command == "pair":
+        token = charm_store.pair_device(args.device_id, args.label or "")
+        print(f"device:  {args.device_id}")
+        print(f"token:   {token}")
+        print("Give both to the device (sim: --device-id/--token). Pairing again rotates the token.")
+
+        return 0
+
+    skill = Path(__file__).resolve().parent / "charm" / "skills" / "charm-triage"
+    print(skill)
+
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="polyflow_agents_push", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -405,7 +442,25 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("status", help="where it is installed, per profile, and whether it is enabled")
 
+    p_charm = sub.add_parser("charm", help="set up the wearable's bridge (docs/charm.md)")
+    charm_sub = p_charm.add_subparsers(dest="charm_command", required=True)
+    p_setup = charm_sub.add_parser("setup", help="how the bridge reaches hermes serve")
+    p_setup.add_argument("--url", help="hermes serve URL (default http://127.0.0.1:9119)")
+    p_setup.add_argument("--token", help="bearer token, for a token-mode host")
+    p_setup.add_argument("--username", help="for a password-mode host")
+    p_setup.add_argument("--password", help="for a password-mode host (stored 0600)")
+    p_setup.add_argument("--provider", help="auth provider name (default basic)")
+    p_setup.add_argument("--profile", help="the Hermes profile charm turns run under, e.g. charm")
+    p_setup.add_argument("--fake", action="store_true", help="answer from a scripted fake Hermes (emulation)")
+    p_pair = charm_sub.add_parser("pair", help="mint the token a device presents")
+    p_pair.add_argument("device_id")
+    p_pair.add_argument("--label", help="a name for it")
+    charm_sub.add_parser("skill", help="print the path of the charm-triage skill to copy into the profile")
+
     args = parser.parse_args(argv)
+
+    if args.command == "charm":
+        return charm(args)
 
     if args.command == "install":
         return install(
