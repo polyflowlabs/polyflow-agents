@@ -575,6 +575,16 @@ def responses() -> None:
     frame, spoken = asyncio.run(scenario('{"short": "Short.", "full": "Line one.\nLine two."}'))
     check("line breaks inside the JSON strings are accepted",
           frame["full_text"] == "Line one.\nLine two." and spoken == "Short.")
+    weather = {"kind": "weather", "temp": "39°", "condition": "Sunny spells", "high": "52°", "place": "Atlanta"}
+    frame, spoken = asyncio.run(scenario(json.dumps({"short": "Clear and 39.", "full": full, "widget": weather})))
+    check("a weather widget is sent, with a condition the watch can draw",
+          frame["widget"] == {"kind": "weather", "temp": "39°", "condition": "cloudy", "high": "52°", "place": "Atlanta"})
+    frame, spoken = asyncio.run(scenario(json.dumps(
+        {"short": "About three hours.", "full": full, "widget": {"kind": "stat", "value": "3h 12m", "label": "to boarding"}})))
+    check("a figure widget is sent", frame["widget"] == {"kind": "stat", "value": "3h 12m", "label": "to boarding"})
+    frame, spoken = asyncio.run(scenario(json.dumps(
+        {"short": "Short.", "full": full, "widget": {"kind": "chart", "value": "1"}})))
+    check("a widget the watch cannot draw is left out", "widget" not in frame and spoken == "Short.")
     frame, spoken = asyncio.run(scenario(json.dumps({"short": "long " * 100, "full": full})))
     check("overlong short responses are bounded consistently for display and speech",
           len(spoken) <= 160 and frame["text"] == spoken and spoken.endswith("..."))
