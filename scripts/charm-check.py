@@ -165,6 +165,8 @@ def rules() -> None:
     check("a marked JSON answer is triage", is_triage and len(items) == 1)
     check("an ISO deadline becomes an epoch", items and abs(items[0].expires_at - 1797021000.0) < 1)
     check("a fenced answer is read", triage.parse(f"Here you go:\n```json\n{good}\n```")[0])
+    explained = "Nothing on the board, and the weather is ordinary.\n\n" + '{"type": "charm.triage", "items": []}'
+    check("an answer that explains itself before the object is still triage", triage.parse(explained) == (True, []))
     check("empty items is triage with nothing to show", triage.parse('{"type":"charm.triage","items":[]}') == (True, []))
     check("prose is not triage", triage.parse("You have two meetings today.") == (False, []))
     check("unmarked JSON is not triage", triage.parse('{"items":[{"title":"x"}]}') == (False, []))

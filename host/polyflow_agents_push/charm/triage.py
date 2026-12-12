@@ -13,16 +13,12 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from .gate import Proposal
 
 MARKER = "charm.triage"
 MAX_ITEMS = 5
-
-_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
-
 
 def _parse_time(value: Any) -> Optional[float]:
     if value in (None, ""):
@@ -43,20 +39,28 @@ def _parse_time(value: Any) -> Optional[float]:
 
 
 def _extract(text: str) -> Optional[Dict[str, Any]]:
-    stripped = text.strip()
-    candidates = [stripped]
-    candidates += [m.group(1) for m in _FENCE.finditer(stripped)]
+    """The marked triage object in a cron run's output, wherever it sits.
 
-    for candidate in candidates:
+    The skill asks for the object alone, but models also explain themselves
+    first or fence it. What they wrote around it is dropped: the marker is what
+    makes it triage, and prose from a triage run must not become a banner.
+    """
+    decoder = json.JSONDecoder(strict=False)
+    found = None
+    start = text.find("{")
+
+    while start != -1:
         try:
-            data = json.loads(candidate)
+            data, _ = decoder.raw_decode(text, start)
         except ValueError:
-            continue
+            data = None
 
         if isinstance(data, dict) and data.get("type") == MARKER:
-            return data
+            found = data
 
-    return None
+        start = text.find("{", start + 1)
+
+    return found
 
 
 def parse(text: str, *, source: str = "triage") -> Tuple[bool, List[Proposal]]:
