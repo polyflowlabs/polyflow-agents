@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = 1
+VERSION = 2
 
 # Binary stream tags: the first byte of every binary frame.
 BIN_PTT_AUDIO = 0x01  # device → bridge: PCM s16le, 16 kHz, mono

@@ -216,7 +216,7 @@ def wire() -> None:
         raise AssertionError(f"no {kind} in {seen}")
 
     with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
-        ws.send_text(json.dumps({"type": "hello", "v": 1, "device_id": "sim", "token": "nope"}))
+        ws.send_text(json.dumps({"type": "hello", "v": 2, "device_id": "sim", "token": "nope"}))
         refused = json.loads(ws.receive_text())
         check("a bad token is refused", refused["type"] == "error" and "token" in refused["message"])
 
@@ -224,13 +224,18 @@ def wire() -> None:
         ws.send_text(json.dumps({"type": "hello", "v": 99, "device_id": "sim", "token": "t0k"}))
         check("a protocol version mismatch is refused", "unsupported" in json.loads(ws.receive_text())["message"])
 
+    with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "v": 1, "device_id": "sim", "token": "t0k"}))
+        welcome = json.loads(ws.receive_text())
+        check("version 1 devices remain supported", welcome["type"] == "welcome" and welcome["v"] == 1)
+
     r = client.post(f"{PREFIX}/charm/proposals", json={"title": "Package arrived", "urgency": "glance", "dedupe_key": "pkg"})
     check("a proposal posted while nobody is connected is queued", r.status_code == 200 and r.json()["card"]["tier"] == "glance")
 
     with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
-        ws.send_text(json.dumps({"type": "hello", "v": 1, "device_id": "sim", "token": "t0k", "fw": "test"}))
+        ws.send_text(json.dumps({"type": "hello", "v": 2, "device_id": "sim", "token": "t0k", "fw": "test"}))
         welcome = json.loads(ws.receive_text())
-        check("hello is answered with welcome", welcome["type"] == "welcome" and welcome["v"] == 1)
+        check("hello is answered with welcome", welcome["type"] == "welcome" and welcome["v"] == 2)
 
         ws.send_text(json.dumps({"type": "state", "raised": True}))
         card, _ = recv_until(ws, "card")
@@ -323,7 +328,7 @@ def wire() -> None:
     # Reconnected, what it says next is still the answer, and the reply that
     # nobody was waiting for any more comes back to it.
     with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
-        ws.send_text(json.dumps({"type": "hello", "v": 1, "device_id": "sim", "token": "t0k", "fw": "test"}))
+        ws.send_text(json.dumps({"type": "hello", "v": 2, "device_id": "sim", "token": "t0k", "fw": "test"}))
         recv_until(ws, "welcome")
         ws.send_text(json.dumps({"type": "text", "text": "call mom at six"}))
         frame, _ = recv_until(ws, "turn", limit=80)
@@ -518,10 +523,73 @@ def client() -> None:
     check("the new session is saved for next time", remembered == {"charm:sim": "st-1"})
 
 
+def responses() -> None:
+    import asyncio
+
+    print("responses")
+    gate_mod, _, _ = load_package()
+    bridge_mod = importlib.import_module("polyflow_agents_push_plugin.charm.bridge")
+    hermes = importlib.import_module("polyflow_agents_push_plugin.charm.hermes")
+
+    class Transport:
+        def __init__(self):
+            self.frames = []
+
+        async def send_text(self, text):
+            self.frames.append(json.loads(text))
+
+        async def send_bytes(self, data):
+            pass
+
+    class RecordingHermes(hermes.FakeHermes):
+        async def speak(self, text):
+            self.spoken = text
+            return None
+
+    async def scenario(answer, version=2):
+        host = RecordingHermes(delay=0)
+        bridge = bridge_mod.Bridge(host, gate_mod.Gate({"quiet_start": None, "quiet_end": None}), require_token=False)
+        transport = Transport()
+        device = bridge_mod.Device("sim", transport, version)
+
+        async def wait(_listener):
+            return answer
+
+        await bridge._await_reply(device, wait)
+        await device.speech
+        return transport.frames[0], host.spoken
+
+    full = ("Full details. " * 100).strip()
+    frame, spoken = asyncio.run(scenario(json.dumps({"short": "Here's the answer.", "full": full})))
+    check("short response is displayed and spoken", frame["text"] == spoken == "Here's the answer.")
+    check("complete response is sent without the old 600-character limit", frame["full_text"] == full)
+    fenced = "```json\n" + json.dumps({"short": "Short.", "full": full}) + "\n```"
+    frame, spoken = asyncio.run(scenario(fenced))
+    check("fenced model output is accepted", frame["full_text"] == full and spoken == "Short.")
+    prose_first = "Here is my answer, written out.\n\n" + json.dumps({"short": "Short.", "full": full})
+    frame, spoken = asyncio.run(scenario(prose_first))
+    check("an answer written out before the JSON is not shown as the full response",
+          frame["full_text"] == full and spoken == "Short.")
+    frame, spoken = asyncio.run(scenario('{"short": "Short.", "full": "Line one.\nLine two."}'))
+    check("line breaks inside the JSON strings are accepted",
+          frame["full_text"] == "Line one.\nLine two." and spoken == "Short.")
+    frame, spoken = asyncio.run(scenario(json.dumps({"short": "long " * 100, "full": full})))
+    check("overlong short responses are bounded consistently for display and speech",
+          len(spoken) <= 160 and frame["text"] == spoken and spoken.endswith("..."))
+    frame, spoken = asyncio.run(scenario(json.dumps({"short": "Short.", "full": full}), version=1))
+    check("version 1 devices keep the original caption and speech behavior",
+          len(frame["text"]) <= 600 and frame["text"].endswith("...")
+          and "full_text" not in frame and spoken == full[:1200])
+    frame, spoken = asyncio.run(scenario("The agent returned plain text."))
+    check("malformed model output is reported while preserving the answer",
+          "couldn't" in spoken and frame["full_text"] == "The agent returned plain text.")
+
+
 def main() -> int:
     rules()
     wire()
     questions()
+    responses()
     client()
 
     if failures:
