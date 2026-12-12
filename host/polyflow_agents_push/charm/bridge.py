@@ -99,6 +99,9 @@ async def _sweep_facts() -> str:
 async def _ignore_events(_kind: str, _payload: Dict[str, Any]) -> None:
     """A moment's turn has nobody to ask: approvals and questions go unanswered."""
 
+# The reply to a recording with no speech in it.
+NOT_HEARD = "Didn't catch that."
+
 ACTION_TO_CHOICE = {"approve": "once", "deny": "deny"}
 
 
@@ -581,9 +584,11 @@ class Bridge:
             return
 
         if not text:
-            # Silence, or nothing the transcriber took for speech. Say so: a
-            # watch that goes back to its face looks like it did not hear the press.
-            await device.send("turn", state="done", text="Didn't catch that.")
+            # Silence, or nothing the transcriber took for speech. Say so, as a
+            # reply: a watch that goes back to its face looks like it did not
+            # hear the press.
+            await device.send("turn", state="speaking", text=NOT_HEARD)
+            device.speech = asyncio.create_task(self._speak(device, NOT_HEARD))
             return
 
         await self._run_turn(device, text)

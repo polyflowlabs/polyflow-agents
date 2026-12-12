@@ -639,12 +639,15 @@ def silence() -> None:
     async def scenario():
         bridge = bridge_mod.Bridge(DeafHermes(delay=0), gate_mod.Gate({}), require_token=False)
         transport = Transport()
-        await bridge._voice_turn(bridge_mod.Device("sim", transport), b"\0" * 32000)
-        return transport.frames
+        device = bridge_mod.Device("sim", transport)
+        await bridge._voice_turn(device, b"\0" * 32000)
+        await device.speech
+        return [f for f in transport.frames if f.get("type") == "turn"]
 
     frames = asyncio.run(scenario())
-    check("a recording with no speech in it says so on the watch",
-          frames[-1].get("state") == "done" and frames[-1].get("text") == "Didn't catch that.")
+    check("a recording with no speech in it gets a reply that says so",
+          [f.get("text") for f in frames if f.get("state") == "speaking"] == ["Didn't catch that."])
+    check("and the turn then ends as any reply does", frames[-1].get("state") == "done")
     check("and asks the agent nothing", DeafHermes.turns == 0)
 
 
