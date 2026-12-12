@@ -45,6 +45,11 @@ DEFAULTS: Dict[str, Any] = {
     "max_queued": 20,
     # Cards that are delivered but never acted on stop being interesting.
     "retain_s": 24 * 3600,
+    # Moments (docs/charm.md §5.2): a raise that is worth a triage of its own.
+    "moments": True,
+    "moment_day_start": "05:00",  # the first raise from here until noon is the morning brief
+    "moment_idle_s": 3 * 3600,  # a raise after this long away is a catch-up
+    "moment_gap_s": 3600,  # and no two moments closer than this
 }
 
 
@@ -145,6 +150,51 @@ class Gate:
             self._save(state)
 
             return result
+
+    # ── Moments ──────────────────────────────────────────────────────────
+
+    def moment(self, now: Optional[float] = None) -> Optional[str]:
+        """The device was just raised. Which moment that is, if any.
+
+        `morning` is the first raise of the day, between the day's start and
+        noon. `return` is a raise after a long time away, outside quiet hours.
+        Anything else is an ordinary glance and returns None. The raise is
+        recorded either way, so the next one knows how long it has been.
+        """
+        now = time.time() if now is None else now
+        local = self._localtime(now)
+        minute = local.tm_hour * 60 + local.tm_min
+        day = f"{local.tm_year}-{local.tm_yday}"
+        settings = self.settings
+
+        def decide(state: Dict[str, Any]) -> Optional[str]:
+            last_raise = float(state.get("last_raise") or 0.0)
+            state["last_raise"] = now
+
+            if not settings.get("moments"):
+                return None
+
+            if _minutes(settings["moment_day_start"]) <= minute < 12 * 60 and state.get("last_morning") != day:
+                state["last_morning"] = day
+                state["last_moment"] = now
+
+                return "morning"
+
+            away = now - last_raise if last_raise else 0.0
+            since_moment = now - float(state.get("last_moment") or 0.0)
+
+            if (
+                away >= float(settings["moment_idle_s"])
+                and since_moment >= float(settings["moment_gap_s"])
+                and not self.in_quiet_hours(now)
+            ):
+                state["last_moment"] = now
+
+                return "return"
+
+            return None
+
+        return self._mutate(decide)
 
     # ── Rules ────────────────────────────────────────────────────────────
 

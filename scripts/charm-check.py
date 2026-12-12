@@ -103,6 +103,17 @@ def rules() -> None:
     check("the budget recovers after an hour", later.tier == "now")
 
     fresh_state(store)
+    quiet = {"quiet_start": "22:00", "quiet_end": "07:00"}
+    check("the first raise of the morning is the morning brief", Gate(quiet, localtime=at(7, 30)).moment(T) == "morning")
+    check("a second raise that morning is an ordinary glance", Gate(quiet, localtime=at(8, 0)).moment(T + 1800) is None)
+    check("a raise after hours away is a catch-up", Gate(quiet, localtime=at(13, 0)).moment(T + 5 * 3600) == "return")
+    check("a raise soon after is not", Gate(quiet, localtime=at(13, 20)).moment(T + 5 * 3600 + 1200) is None)
+    check("a raise in quiet hours is never a catch-up", Gate(quiet, localtime=at(23, 30)).moment(T + 15 * 3600) is None)
+    fresh_state(store)
+    check("an afternoon first raise is not a morning brief", Gate(quiet, localtime=at(15, 0)).moment(T) is None)
+    check("moments can be turned off", Gate({**quiet, "moments": False}, localtime=at(7, 30)).moment(T) is None)
+
+    fresh_state(store)
     g = Gate({"quiet_start": "22:00", "quiet_end": "07:00"}, localtime=at(23, 30))
     quiet = g.submit(Proposal(title="q", urgency="now", dedupe_key="q1"), T)
     q_approval = g.submit(Proposal(title="a", kind="approval", dedupe_key="qa"), T)
@@ -597,11 +608,65 @@ def responses() -> None:
           "couldn't" in spoken and frame["full_text"] == "The agent returned plain text.")
 
 
+def moments() -> None:
+    import asyncio
+
+    print("moments")
+    gate_mod, _, store = load_package()
+    bridge_mod = importlib.import_module("polyflow_agents_push_plugin.charm.bridge")
+    hermes = importlib.import_module("polyflow_agents_push_plugin.charm.hermes")
+
+    class Transport:
+        def __init__(self):
+            self.frames = []
+
+        async def send_text(self, text):
+            self.frames.append(json.loads(text))
+
+        async def send_bytes(self, data):
+            pass
+
+    class BriefingHermes(hermes.FakeHermes):
+        prompts = []
+
+        async def run_turn(self, conversation, text, images, listener):
+            self.prompts.append((conversation, text))
+            return 'Here is the brief.\n{"type": "charm.triage", "items": [{"dedupe_key": "brief:w", "urgency": "digest", ' \
+                   '"title": "Today: 52 and clear", "body": "A light jacket will do."}]}'
+
+    async def facts():
+        return "## Weather here\nClear, 39F. Today: high 52F."
+
+    async def scenario(hour):
+        fresh_state(store)
+        host = BriefingHermes(delay=0)
+        host.prompts.clear()
+        gate = gate_mod.Gate({"quiet_start": None, "quiet_end": None}, localtime=at(hour))
+        bridge = bridge_mod.Bridge(host, gate, require_token=False, facts=facts)
+        transport = Transport()
+        device = bridge_mod.Device("sim", transport)
+        bridge.devices["sim"] = device
+        await bridge._on_frame(device, "state", {"raised": True})
+        if bridge._moment is not None:
+            await bridge._moment
+        return [f for f in transport.frames if f.get("type") == "card"], host.prompts
+
+    cards, prompts = asyncio.run(scenario(7))
+    check("the first raise of the morning asks the agent for a brief",
+          len(prompts) == 1 and "first time today" in prompts[0][1] and "high 52F" in prompts[0][1])
+    check("the brief does not go into the device's own conversation", prompts and prompts[0][0] != "charm:sim")
+    check("its card reaches the raised watch, even when the agent marked it for the digest",
+          len(cards) == 1 and cards[0]["title"] == "Today: 52 and clear")
+    cards, prompts = asyncio.run(scenario(15))
+    check("an ordinary raise asks the agent nothing", not prompts and not cards)
+
+
 def main() -> int:
     rules()
     wire()
     questions()
     responses()
+    moments()
     client()
 
     if failures:

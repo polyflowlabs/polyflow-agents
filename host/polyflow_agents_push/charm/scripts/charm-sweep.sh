@@ -82,3 +82,16 @@ echo
 echo "## Weather here"
 timeout 8 curl -fsS 'https://wttr.in/?format=%l:+%C,+%t+(feels+%f),+precipitation+%p,+wind+%w' 2>/dev/null || echo "unavailable"
 echo
+timeout 8 curl -fsS 'https://wttr.in/?format=j1' 2>/dev/null |
+    "$PY" -c '
+import json, sys
+try:
+    today = json.load(sys.stdin)["weather"][0]
+    hours = today["hourly"]
+    print("Today: high %s°F, low %s°F, %s, chance of rain up to %s%%" % (
+        today["maxtempF"], today["mintempF"],
+        hours[len(hours) // 2]["weatherDesc"][0]["value"].strip().lower(),
+        max(int(h.get("chanceofrain") or 0) for h in hours)))
+except Exception:
+    pass
+'
