@@ -241,7 +241,7 @@ caption and speech behavior. Update the bridge before updating a device.
 
 | Frame | Meaning |
 |---|---|
-| `turn {state: listening\|thinking\|speaking\|done\|error, text?, full_text?}` | Drives the avatar and caption; `full_text` contains the expanded reply |
+| `turn {state: listening\|thinking\|speaking\|done\|error, text?, full_text?, widget?}` | Drives the avatar and caption; `full_text` contains the expanded reply. `widget` is drawn in place of the caption: `{kind: weather, temp, condition, high?, low?, place?}` with `condition` one of clear, cloudy, rain, snow, storm, fog, or `{kind: stat, value, label?}`. A device that does not know a widget ignores it |
 | `say {mime, bytes}` (binary, chunked) | TTS of the reply. MP3, which `esp_audio_codec` decodes |
 | `card {id, urgency, title, body, actions[], expires_at, source}` | A proactive item or an approval (§5) |
 | `card.revoke {id}` | Resolved elsewhere (for example on the phone) or expired. Mirrors the data-only `resolved` push the app already gets |

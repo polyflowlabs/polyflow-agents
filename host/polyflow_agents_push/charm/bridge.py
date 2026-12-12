@@ -32,14 +32,56 @@ RESPONSE_FORMAT = (
     "For this watch, reply with a single JSON object and nothing else: no text before or "
     'after it, and no Markdown around it. It has two string fields, "short" and "full". '
     '"short" must be a conversational, self-contained spoken answer of about 15 words or '
-    'fewer. "full" must contain the complete answer with any useful details.'
+    'fewer. "full" must contain the complete answer with any useful details.\n'
+    'Add a third field, "widget", only in two cases. When the answer is the weather now: '
+    '{"kind": "weather", "temp": "39°", "condition": "clear", "high": "52°", "low": "31°", '
+    '"place": "Atlanta"}, where "condition" is one of clear, cloudy, rain, snow, storm or fog. '
+    'When the answer is one number or short figure: {"kind": "stat", "value": "3h 12m", '
+    '"label": "until your flight"}, with "value" at most 8 characters. For any other answer, '
+    'leave "widget" out.'
 )
+WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
 
 ACTION_TO_CHOICE = {"approve": "once", "deny": "deny"}
 
 
-def _short_and_full(reply: str) -> Optional[Tuple[str, str]]:
-    """The short and full answers from a model's reply, or None if it has none.
+def _widget(raw: Any) -> Optional[Dict[str, str]]:
+    """A reply's widget as the watch expects it, or None for anything else.
+
+    The watch draws two kinds. What the model sends is cut to what fits, and a
+    widget without its figure is dropped: the caption is shown in its place.
+    """
+    if not isinstance(raw, dict):
+        return None
+
+    def field(key: str, limit: int) -> str:
+        value = raw.get(key)
+        return str(value).strip()[:limit] if isinstance(value, (str, int, float)) else ""
+
+    if raw.get("kind") == "weather" and field("temp", 8):
+        condition = field("condition", 12).lower()
+        widget = {
+            "kind": "weather",
+            "temp": field("temp", 8),
+            "condition": condition if condition in WEATHER else "cloudy",
+        }
+        for key, limit in (("high", 8), ("low", 8), ("place", 40)):
+            if field(key, limit):
+                widget[key] = field(key, limit)
+        return widget
+
+    if raw.get("kind") == "stat" and field("value", 10):
+        widget = {"kind": "stat", "value": field("value", 10)}
+        if field("label", 44):
+            widget["label"] = field("label", 44)
+        return widget
+
+    return None
+
+
+def _short_and_full(reply: str) -> Optional[Tuple[str, str, Optional[Dict[str, str]]]]:
+    """The short and full answers from a model's reply, with its widget if it
+    sent one, or None if the reply has no answers.
 
     Models do not always return the bare JSON object they were asked for. They
     write the answer out first and then the object, fence it in Markdown, or put
@@ -57,7 +99,7 @@ def _short_and_full(reply: str) -> Optional[Tuple[str, str]]:
         if isinstance(response, dict) and all(
             isinstance(response.get(key), str) and response[key].strip() for key in ("short", "full")
         ):
-            found = (response["short"].strip(), response["full"].strip())
+            found = (response["short"].strip(), response["full"].strip(), _widget(response.get("widget")))
         start = reply.find("{", start + 1)
     return found
 
@@ -486,8 +528,9 @@ class Bridge:
                 del self._waiting[device.id]
 
         parts = _short_and_full(reply)
+        widget = None
         if parts:
-            short, full = parts
+            short, full, widget = parts
         else:
             logger.warning("[charm] agent did not return a valid short and full response")
             short = "I couldn't prepare a short answer. Tap Show more for the response."
@@ -498,7 +541,8 @@ class Bridge:
             spoken = full
         else:
             spoken = protocol.clamp_text(short, 160)
-            await device.send("turn", state="speaking", text=spoken, full_text=full)
+            extra = {"widget": widget} if widget else {}
+            await device.send("turn", state="speaking", text=spoken, full_text=full, **extra)
         device.speech = asyncio.create_task(self._speak(device, spoken))
 
     def _listener(self, device: Device) -> TurnListener:
