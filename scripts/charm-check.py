@@ -661,12 +661,113 @@ def moments() -> None:
     check("an ordinary raise asks the agent nothing", not prompts and not cards)
 
 
+def standing() -> None:
+    import asyncio
+
+    print("standing tasks and questions")
+    gate_mod, triage, store = load_package()
+    bridge_mod = importlib.import_module("polyflow_agents_push_plugin.charm.bridge")
+    hermes = importlib.import_module("polyflow_agents_push_plugin.charm.hermes")
+    Proposal = gate_mod.Proposal
+
+    class Transport:
+        def __init__(self):
+            self.frames = []
+
+        async def send_text(self, text):
+            self.frames.append(json.loads(text))
+
+        async def send_bytes(self, data):
+            pass
+
+    class ScriptedHermes(hermes.FakeHermes):
+        def __init__(self, answer):
+            super().__init__(delay=0)
+            self.answer, self.prompts = answer, []
+
+        async def speak(self, text):
+            return None
+
+        async def run_turn(self, conversation, text, images, listener):
+            self.prompts.append(text)
+            return self.answer
+
+    def setup(answer):
+        fresh_state(store)
+        store.watches_path().unlink(missing_ok=True)
+        host = ScriptedHermes(answer)
+        bridge = bridge_mod.Bridge(host, gate_mod.Gate({"quiet_start": None, "quiet_end": None}), require_token=False)
+        transport = Transport()
+        device = bridge_mod.Device("sim", transport)
+        device.state["raised"] = True
+        bridge.devices["sim"] = device
+        return host, bridge, device, transport
+
+    async def watching():
+        host, bridge, device, transport = setup(json.dumps({
+            "short": "I'll let you know when it merges.", "full": "Watching pull request 12.",
+            "watch": {"what": "polyflowlabs/charm pull request 12 is merged", "days": 2}}))
+        await bridge._run_turn(device, "Tell me when PR 12 merges")
+        kept = store.load_watches()
+        await bridge._run_turn(device, "What are you watching?")
+        told = "pull request 12 is merged" in host.prompts[-1]
+        card = await bridge.propose(Proposal(title="PR 12 merged", urgency="now", dedupe_key=f"watch:{kept[0]['id']}"))
+        after = store.load_watches()
+        return kept, told, card, after
+
+    kept, told, card, after = asyncio.run(watching())
+    check("a request to be told about something becomes a watch", len(kept) == 1 and "pull request 12" in kept[0]["what"])
+    check("the agent is told what it is already watching", told)
+    check("the card for a watch ends it", card is not None and kept[0]["id"] not in [w["id"] for w in after])
+
+    async def unwatching():
+        host, bridge, device, transport = setup(json.dumps({"short": "Stopped.", "full": "Stopped.", "unwatch": "the charm pull request"}))
+        store.add_watch("polyflowlabs/charm pull request 12 is merged")
+        store.add_watch("the price of the Fairphone drops below 500")
+        await bridge._run_turn(device, "Stop watching that PR")
+        return [w["what"] for w in store.load_watches()]
+
+    check("asking to stop ends the watch it names, and only that one",
+          asyncio.run(unwatching()) == ["the price of the Fairphone drops below 500"])
+    fresh_state(store)
+    store.watches_path().unlink(missing_ok=True)
+    store.add_watch("gone", days=1, now=1000.0)
+    check("a watch runs out", store.load_watches() == [])
+
+    asked = '{"type": "charm.triage", "items": [{"kind": "question", "dedupe_key": "q:clash", ' \
+            '"title": "Keep the 3pm or the dentist?", "body": "They overlap today.", "actions": ["Keep 3pm", "Dentist"]}, ' \
+            '{"kind": "approval", "title": "Not from a model", "actions": ["approve"]}]}'
+    _, proposals = triage.parse(asked)
+    check("triage may ask a question, with its own answers as buttons",
+          proposals[0].kind == "question" and proposals[0].actions == ("Keep 3pm", "Dentist"))
+    check("triage cannot mint an approval", proposals[1].kind == "proposal")
+
+    async def answering():
+        host, bridge, device, transport = setup(json.dumps({"short": "Moved the dentist to Friday.", "full": "Done."}))
+        card = await bridge.propose(proposals[0])
+        shown = [f for f in transport.frames if f.get("type") == "card"]
+        await bridge._card_action(device, card["id"], "Keep 3pm", {})
+        await device.turn
+        if device.speech:
+            await device.speech
+        spoke = [f for f in transport.frames if f.get("type") == "turn" and f.get("state") == "speaking"]
+        return shown, host.prompts, spoke, bridge.gate.card(card["id"])
+
+    shown, prompts, spoke, card = asyncio.run(answering())
+    check("the watch shows it as a question", shown and shown[0]["kind"] == "clarify" and shown[0]["actions"] == ["Keep 3pm", "Dentist"])
+    check("the answer goes back to the agent with the question",
+          len(prompts) == 1 and "Keep the 3pm or the dentist?" in prompts[0] and prompts[0].rstrip().endswith("Keep 3pm"))
+    check("and what the agent did is shown as a turn", spoke and spoke[0]["text"] == "Moved the dentist to Friday.")
+    check("the question is then answered, not pending", card["status"] not in ("queued", "delivered"))
+
+
 def main() -> int:
     rules()
     wire()
     questions()
     responses()
     moments()
+    standing()
     client()
 
     if failures:

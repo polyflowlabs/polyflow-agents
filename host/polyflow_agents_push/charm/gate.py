@@ -62,7 +62,7 @@ class Proposal:
     actions: Tuple[str, ...] = ("done",)
     expires_at: Optional[float] = None
     source: str = "agent"
-    kind: str = "proposal"  # proposal | approval | clarify
+    kind: str = "proposal"  # proposal | approval | clarify | question
     ref: Dict[str, Any] = dataclasses.field(default_factory=dict)
     why: str = ""
 
@@ -70,7 +70,13 @@ class Proposal:
         self.title = protocol.clamp_text(self.title, 60)
         self.body = protocol.clamp_text(self.body, 220)
         self.urgency = self.urgency if self.urgency in protocol.URGENCIES else "glance"
-        self.actions = tuple(a for a in self.actions if a in protocol.CARD_ACTIONS)[:2] or ("done",)
+
+        if self.kind == "question":
+            # The agent is asking: its buttons are the answers, in its own words.
+            answers = [protocol.clamp_text(a, protocol.ANSWER_MAX) for a in self.actions if str(a).strip()]
+            self.actions = tuple(a for a in answers if a)[:2] or ("more",)
+        else:
+            self.actions = tuple(a for a in self.actions if a in protocol.CARD_ACTIONS)[:2] or ("done",)
 
         if not self.dedupe_key:
             digest = hashlib.sha1(f"{self.source}|{self.title}|{self.body}".encode()).hexdigest()[:16]
@@ -271,6 +277,11 @@ class Gate:
             return decision
 
         return self._mutate(apply)
+
+    def card(self, card_id: str) -> Optional[Dict[str, Any]]:
+        """A card by id, as stored, or None."""
+        with store.locked("gate"):
+            return self._load()["cards"].get(card_id)
 
     def pending(self, tiers: Tuple[str, ...], now: Optional[float] = None) -> List[Dict[str, Any]]:
         """Cards not yet acted on, in the given tiers, most urgent then oldest first.
