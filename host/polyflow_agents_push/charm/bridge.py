@@ -13,9 +13,10 @@ import hmac
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
 
-from . import protocol, store
+from . import protocol, store, triage
 from .gate import Gate, Proposal
 from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
 
@@ -41,6 +42,54 @@ RESPONSE_FORMAT = (
     'leave "widget" out.'
 )
 WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
+
+# Moments (docs/charm.md §5.2): a triage the bridge starts on a raise.
+MOMENT_TIMEOUT_S = 180.0
+MOMENT_CONVERSATION = "charm:moments"
+SWEEP_SCRIPT = Path(__file__).resolve().parent / "scripts" / "charm-sweep.sh"
+MOMENT_PROMPTS = {
+    "morning": (
+        "The user has just looked at their watch for the first time today. Prepare a morning "
+        "brief as cards, three at most, most important first: what today holds (their first "
+        "commitments, if a calendar is listed), anything waiting on them (blocked tasks, review "
+        "requests, mail that needs a reply), and one card for the weather, titled with today's "
+        "high and conditions and saying in the body what to expect or wear. If only the weather "
+        'is known, return just that card. Start each dedupe_key with "brief:" and today\'s date.'
+    ),
+    "return": (
+        "The user has just looked at their watch after several hours away. Return only what "
+        "changed or is waiting on them that they would want to know now, two cards at most. "
+        "Ordinary weather is not a card. Usually there is nothing, and an empty list is right."
+    ),
+}
+MOMENT_CONTRACT = (
+    "\n\nJudge only the facts below; a source that says \"not signed in\" is unavailable, so do "
+    "not try to reach it or mention it. Answer with only this JSON object and nothing else:\n"
+    '{"type": "charm.triage", "items": [{"dedupe_key": "stable-id", "urgency": "glance", '
+    '"title": "at most 60 characters", "body": "at most 200 characters, plain text", '
+    '"actions": ["done"]}]}\n'
+    'With nothing worth a card, answer {"type": "charm.triage", "items": []}.'
+    "\n\nFacts gathered just now:\n"
+)
+
+
+async def _sweep_facts() -> str:
+    """What a sweep looks at, from the script the cron sweeps also run."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "bash", str(SWEEP_SCRIPT), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        output, _ = await asyncio.wait_for(process.communicate(), 60.0)
+    except (OSError, asyncio.TimeoutError):
+        logger.warning("[charm] could not gather the facts for a moment", exc_info=True)
+
+        return "(nothing could be gathered)"
+
+    return output.decode("utf-8", "replace")[:6000]
+
+
+async def _ignore_events(_kind: str, _payload: Dict[str, Any]) -> None:
+    """A moment's turn has nobody to ask: approvals and questions go unanswered."""
 
 ACTION_TO_CHOICE = {"approve": "once", "deny": "deny"}
 
@@ -153,12 +202,16 @@ class Bridge:
         device_tokens: Optional[Dict[str, str]] = None,
         accent: str = "#7C5CFF",
         require_token: bool = True,
+        facts: Callable[[], Awaitable[str]] = _sweep_facts,
     ) -> None:
         self.hermes = hermes
         self.gate = gate
         self.device_tokens = device_tokens or {}
         self.accent = accent
         self.require_token = require_token
+        self._facts = facts
+        # The moment being prepared, if one is. One at a time, across devices.
+        self._moment: Optional[asyncio.Task] = None
         self.devices: Dict[str, Device] = {}
         self._background: Optional[asyncio.Task] = None
         # Cards are routed to approvals by the gate's card id.
@@ -250,6 +303,47 @@ class Bridge:
                 await self._deliver(device, card)
 
         return card
+
+    # ── Moments ──────────────────────────────────────────────────────────
+
+    def _maybe_moment(self) -> None:
+        """A device was just raised. Start a triage if the gate calls it a moment."""
+        if self._moment is not None and not self._moment.done():
+            return
+
+        kind = self.gate.moment()
+
+        if kind:
+            self._moment = asyncio.create_task(self._run_moment(kind), name=f"charm-moment-{kind}")
+
+    async def _run_moment(self, kind: str) -> None:
+        """Ask the agent what this moment deserves, and put its cards to the gate.
+
+        The person is looking at the watch, so a card held for the digest would
+        miss the point: those become glance cards, which a raised device shows.
+        """
+        try:
+            prompt = MOMENT_PROMPTS[kind] + MOMENT_CONTRACT + await self._facts()
+            reply = await asyncio.wait_for(
+                self.hermes.run_turn(MOMENT_CONVERSATION, prompt, [], _ignore_events), MOMENT_TIMEOUT_S
+            )
+        except (HermesError, asyncio.TimeoutError, ConnectionError) as exc:
+            logger.warning("[charm] %s moment failed: %s", kind, exc)
+            return
+
+        is_triage, proposals = triage.parse(reply, source=f"moment:{kind}")
+
+        if not is_triage:
+            logger.warning("[charm] %s moment did not answer with triage", kind)
+            return
+
+        logger.info("[charm] %s moment proposed %d card(s)", kind, len(proposals))
+
+        for proposal in proposals:
+            if proposal.urgency == "digest":
+                proposal.urgency = "glance"
+
+            await self.propose(proposal)
 
     async def revoke_key(self, dedupe_key: str) -> None:
         for card_id in self.gate.revoke_key(dedupe_key):
@@ -410,6 +504,7 @@ class Bridge:
                 device.state["battery"] = frame["battery"]
             if device.state.get("raised") and not was_raised:
                 await self.flush(device)
+                self._maybe_moment()
 
         elif kind == "ptt.start":
             if device.turn is not None and not device.turn.done():

@@ -315,7 +315,7 @@ device. It is logged so a bad interruption can be traced to its reasoning.
 | A halted turn: approval, clarify | `pre_approval_request`, `pre_tool_call(clarify)` hooks | **Yes**. Same hooks that push to the phone; add the charm as a sink |
 | A finished background turn or artifact | `post_llm_call`, `post_tool_call` hooks | **Yes** |
 | **Scheduled sweeps** | Cron jobs on the charm profile, `deliver=polyflow_agents_push`, prompt = run `charm-triage` over calendar / mail / watched sources | Cron and the delivery platform exist. The `charm` sink and the JSON contract are new |
-| **Moments** | The bridge starts a triage turn on a device signal: the first raise of the day (a morning brief), a raise after a long idle, 30 min before a calendar event | New. This is what makes it feel like "it picks the moment" |
+| **Moments** | The bridge starts a triage turn on a device signal. The gate names the moment: `morning` is the first raise of the day between `moment_day_start` and noon (a morning brief), `return` is a raise after `moment_idle_s` away, outside quiet hours. The bridge gathers the same facts as a sweep, asks the charm profile for triage, and puts the cards to the gate. A calendar event coming up is left to the sweeps, which see the next hour every 30 minutes | **Yes** for `morning` and `return`. Set `moments: false` in the gate settings to turn them off |
 | **Standing tasks** ("watch this price", "tell me when the PR merges") | Created by voice. The charm profile turns them into cron jobs through `/api/cron/jobs` and says when they will be checked | Cron API exists. The skill instructions are new |
 
 Cron runs currently produce prose for a channel, and the plugin's platform face
