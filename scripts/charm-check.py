@@ -608,6 +608,46 @@ def responses() -> None:
           "couldn't" in spoken and frame["full_text"] == "The agent returned plain text.")
 
 
+def silence() -> None:
+    import asyncio
+
+    print("silence")
+    gate_mod, _, _ = load_package()
+    bridge_mod = importlib.import_module("polyflow_agents_push_plugin.charm.bridge")
+    hermes = importlib.import_module("polyflow_agents_push_plugin.charm.hermes")
+
+    class Transport:
+        def __init__(self):
+            self.frames = []
+
+        async def send_text(self, text):
+            self.frames.append(json.loads(text))
+
+        async def send_bytes(self, data):
+            pass
+
+    class DeafHermes(hermes.FakeHermes):
+        turns = 0
+
+        async def transcribe(self, wav):
+            return ""
+
+        async def run_turn(self, conversation, text, images, listener):
+            DeafHermes.turns += 1
+            return ""
+
+    async def scenario():
+        bridge = bridge_mod.Bridge(DeafHermes(delay=0), gate_mod.Gate({}), require_token=False)
+        transport = Transport()
+        await bridge._voice_turn(bridge_mod.Device("sim", transport), b"\0" * 32000)
+        return transport.frames
+
+    frames = asyncio.run(scenario())
+    check("a recording with no speech in it says so on the watch",
+          frames[-1].get("state") == "done" and frames[-1].get("text") == "Didn't catch that.")
+    check("and asks the agent nothing", DeafHermes.turns == 0)
+
+
 def moments() -> None:
     import asyncio
 
@@ -766,6 +806,7 @@ def main() -> int:
     wire()
     questions()
     responses()
+    silence()
     moments()
     standing()
     client()

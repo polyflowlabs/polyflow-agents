@@ -581,7 +581,9 @@ class Bridge:
             return
 
         if not text:
-            await device.send("turn", state="done", text="")
+            # Silence, or nothing the transcriber took for speech. Say so: a
+            # watch that goes back to its face looks like it did not hear the press.
+            await device.send("turn", state="done", text="Didn't catch that.")
             return
 
         await self._run_turn(device, text)
