@@ -82,7 +82,7 @@ export default function NewSessionScreen() {
         // take it — the message is handed over before its screen exists, and
         // an unaddressed one went to whichever chat was already mounted and
         // loaded (see `chat-inbox`).
-        submitMessage(id, text, images)
+        submitMessage(id, text, { images })
 
         // Pushed, not replaced. Home is the stack's root and the drawer
         // returns to it with `navigate` (§7.17), which can only *return* to a

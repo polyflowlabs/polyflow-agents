@@ -28,24 +28,31 @@ interface PendingMessage {
   /** Staged on the producing screen; sent with the message that creates the
    *  session, so a picture attached on home is not lost on the way to chat. */
   images: PickedImage[]
+  /** Read the agent's answer aloud when the turn ends. Set by voice. */
+  speakReply: boolean
+}
+
+interface SubmitOptions {
+  images?: PickedImage[]
+  speakReply?: boolean
 }
 
 interface ChatInboxState {
   pending: PendingMessage | null
-  submit: (sessionId: SessionId, text: string, images?: PickedImage[]) => void
+  submit: (sessionId: SessionId, text: string, options?: SubmitOptions) => void
   /** The message, but only if it was addressed to this session. */
-  take: (sessionId: SessionId) => { text: string; images: PickedImage[] } | null
+  take: (sessionId: SessionId) => Omit<PendingMessage, 'sessionId'> | null
 }
 
 export const useChatInbox = create<ChatInboxState>((set, get) => ({
   pending: null,
 
-  submit(sessionId, text, images = []) {
+  submit(sessionId, text, { images = [], speakReply = false } = {}) {
     const trimmed = text.trim()
 
     // A picture with no caption is a message. Gating the handover on text
     // alone dropped one composed on home before its chat existed.
-    if (trimmed || images.length > 0) set({ pending: { sessionId, text: trimmed, images } })
+    if (trimmed || images.length > 0) set({ pending: { sessionId, text: trimmed, images, speakReply } })
   },
 
   take(sessionId) {
@@ -55,6 +62,6 @@ export const useChatInbox = create<ChatInboxState>((set, get) => ({
 
     set({ pending: null })
 
-    return { text: pending.text, images: pending.images }
+    return { text: pending.text, images: pending.images, speakReply: pending.speakReply }
   }
 }))
