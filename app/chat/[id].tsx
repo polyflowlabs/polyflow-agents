@@ -13,6 +13,7 @@ import { useSidebar } from '@/state/sidebar'
 import { useSessionStream } from '@/state/session-stream'
 import { useIsStreaming } from '@/state/stream-tail'
 import { useChatInbox } from '@/state/chat-inbox'
+import { useSpokenReply } from '@/state/use-spoken-reply'
 import { withAgent } from '@/ui/components/AgentGate'
 import { ApprovalCard, ApprovalNudge } from '@/ui/components/ApprovalCard'
 import { ArtifactCards } from '@/ui/components/ArtifactCards'
@@ -246,6 +247,29 @@ function ChatScreen() {
   const takeMessage = useChatInbox(inbox => inbox.take)
   const streamLoading = stream.loading
   const streamSend = stream.send
+  const streamCancel = stream.cancel
+
+  // A dictated message asks for its answer to be read aloud. Where the
+  // message lands in the transcript is where its answer starts.
+  const spokenReply = useSpokenReply(stale ? null : backend, stream.entries, running)
+  const entryCount = useRef(stream.entries.length)
+  entryCount.current = stream.entries.length
+  const armSpokenReply = spokenReply.arm
+  const silenceSpokenReply = spokenReply.silence
+
+  // Anything typed, a stopped turn, or opening voice again moves past the
+  // reply that was going to be read; it is not read over the new thing.
+  const sendTyped = useCallback(
+    (text: string, images?: Parameters<typeof streamSend>[1]) => {
+      silenceSpokenReply()
+      streamSend(text, images)
+    },
+    [silenceSpokenReply, streamSend]
+  )
+  const stopTurn = useCallback(() => {
+    silenceSpokenReply()
+    streamCancel()
+  }, [silenceSpokenReply, streamCancel])
 
   // A dictated message, or the first message of a session started from home,
   // goes out through chat's own send path rather than the producing screen's, so
@@ -263,8 +287,13 @@ function ChatScreen() {
 
     const handed = takeMessage(id)
 
-    if (handed) streamSend(handed.text, handed.images)
-  }, [pendingMessage, takeMessage, streamLoading, streamSend, id])
+    if (!handed) return
+
+    if (handed.speakReply) armSpokenReply(entryCount.current)
+    else silenceSpokenReply()
+
+    streamSend(handed.text, handed.images)
+  }, [pendingMessage, takeMessage, streamLoading, streamSend, armSpokenReply, silenceSpokenReply, id])
 
   /**
    * What this conversation produced, slotted into the transcript as cards.
@@ -558,9 +587,16 @@ function ChatScreen() {
                     streaming={running}
                     offline={state !== 'open'}
                     queued={stream.outbox.length}
-                    onSend={stream.send}
-                    onStop={stream.cancel}
-                    onVoice={backend?.capabilities.media.audioIn ? () => router.push(`/voice/${id}`) : undefined}
+                    onSend={sendTyped}
+                    onStop={stopTurn}
+                    onVoice={
+                      backend?.capabilities.media.audioIn
+                        ? () => {
+                            silenceSpokenReply()
+                            router.push(`/voice/${id}`)
+                          }
+                        : undefined
+                    }
                     canAttach={backend?.capabilities.media.images ?? false}
                   />
                 </View>

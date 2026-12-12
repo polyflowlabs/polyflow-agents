@@ -31,6 +31,11 @@ import { useTheme } from '@/ui/ThemeProvider'
  * What is real is hold-to-talk: record, release, transcribe, and the text lands
  * in the composer's send path exactly as if it had been typed. That is a
  * smaller promise, and one the API can actually keep.
+ *
+ * The other direction is the same shape. When the agent can speak
+ * (`capabilities.media.audioOut`), the message is marked for a spoken reply:
+ * chat reads the answer aloud once the turn ends (`state/spoken-reply`). Still
+ * a turn at a time, not a conversation you can talk over.
  */
 export default function VoiceScreen() {
   const theme = useTheme()
@@ -112,8 +117,10 @@ export default function VoiceScreen() {
     }
   }
 
+  const speaksReplies = backend?.capabilities.media.audioOut ?? false
+
   const send = () => {
-    submit(id, transcript)
+    submit(id, transcript, { speakReply: speaksReplies })
     router.back()
   }
 
@@ -205,7 +212,11 @@ export default function VoiceScreen() {
             />
           </Pressable>
 
-          <Text variant="secondary">Everything said here lands in the text transcript.</Text>
+          <Text variant="secondary">
+            {speaksReplies
+              ? 'Sent to the session as text. The answer is read aloud.'
+              : 'Everything said here lands in the text transcript.'}
+          </Text>
 
           {transcript ? (
             <Pressable
