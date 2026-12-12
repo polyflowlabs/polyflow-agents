@@ -6,8 +6,11 @@ Starts scripts/charm-dev-host.py, then drives charm-sim through a push-to-talk
 turn, a typed turn that raises an approval, the approval, and a proactive card
 posted to /charm/proposals. Fails if any step times out.
 
-    cmake -S charm/sim -B charm/sim/build && cmake --build charm/sim/build -j
-    uv run --with fastapi --with "uvicorn[standard]" python3 scripts/charm-sim-smoke.py [--shots DIR]
+The simulator comes from polyflowlabs/charm. Check it out next to this repo
+(or pass --sim, or set CHARM_SIM) and build it:
+
+    cmake -S ../charm/sim -B ../charm/sim/build && cmake --build ../charm/sim/build -j
+    uv run --with fastapi --with "uvicorn[standard]" python3 scripts/charm-sim-smoke.py [--sim PATH] [--shots DIR]
 
 Needs fastapi and uvicorn[standard] in the running Python.
 """
@@ -25,7 +28,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SIM = ROOT / "charm" / "sim" / "build" / "charm-sim"
+SIM = Path(os.environ.get("CHARM_SIM") or ROOT.parent / "charm" / "sim" / "build" / "charm-sim")
 
 
 def free_port() -> int:
@@ -52,7 +55,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if not Path(args.sim).exists():
-        raise SystemExit(f"{args.sim} not built; see charm/README.md")
+        raise SystemExit(f"{args.sim} not built; see https://github.com/polyflowlabs/charm")
 
     port = free_port()
     base = f"http://127.0.0.1:{port}/api/plugins/polyflow_agents_push/charm"

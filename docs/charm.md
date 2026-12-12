@@ -2,9 +2,10 @@
 
 **Status:** the software runs in a simulator; no hardware yet. The bridge,
 attention gate, triage parsing and Hermes client are in
-`host/polyflow_agents_push/charm/`. The device core and a desktop simulator are
-in `charm/` ([charm/README.md](../charm/README.md) shows how to run both
-locally). The ESP32-S3 board target waits for the prototype boards. This doc describes a second front end
+`host/polyflow_agents_push/charm/`. The device code (the portable core, a
+desktop simulator and an Android build for LTE watches) lives in its own repo,
+[polyflowlabs/charm](https://github.com/polyflowlabs/charm), whose README shows
+how to run it locally against this bridge. The ESP32-S3 board target waits for the prototype boards. This doc describes a second front end
 for the Hermes stack the app already uses: a **dedicated device of our own
 design**, with its own cellular, a camera and haptics. It is prototyped first
 on off-the-shelf ESP32-S3 boards. It also describes the host-side work that
@@ -144,10 +145,11 @@ own FPC. Rev A is allowed to be thick. Rev B is where it shrinks.
 
 Add `esp32-camera`, the DRV2605 driver and MicroLink to that list.
 
-It lives in this repo under `charm/` with its own CI job (`idf.py build` in the
-`espressif/idf` container), for the same reason the host plugin does: the
-device and the plugin share a contract, and drift between them stays invisible
-until something silently stops arriving.
+It lives in [polyflowlabs/charm](https://github.com/polyflowlabs/charm), next to
+the simulator and the Android build. The device and the plugin share a
+contract, and drift between them stays invisible until something silently stops
+arriving. So that repo's CI checks this one out and runs the simulator against
+the real bridge on every change (`scripts/charm-sim-smoke.py`).
 
 ---
 

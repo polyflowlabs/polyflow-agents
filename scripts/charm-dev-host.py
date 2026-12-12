@@ -6,7 +6,7 @@ loaded by file path exactly as `hermes serve` loads it) on a small FastAPI app,
 under the same prefix, with a throwaway Hermes home. Point the simulator at it:
 
     uv run --with fastapi --with "uvicorn[standard]" python3 scripts/charm-dev-host.py
-    charm/sim/build/charm-sim --url ws://127.0.0.1:8765/api/plugins/polyflow_agents_push/charm/ws
+    ../charm/sim/build/charm-sim --url   # polyflowlabs/charm, checked out alongside ws://127.0.0.1:8765/api/plugins/polyflow_agents_push/charm/ws
 
 By default it answers from `FakeHermes` (scripted replies, a tone for speech).
 To drive your real agent instead:

@@ -4,7 +4,7 @@ JSON text frames for control, binary frames for bulk bytes. A binary frame's
 first byte says which stream it belongs to, so audio up, a camera still up and
 speech down can never be confused, whatever order they interleave in.
 
-This module is the contract. `charm/core/include/charm_proto.h` mirrors it on
+This module is the contract. `core/include/charm.h` in polyflowlabs/charm mirrors it on
 the device side; change one, change both, and bump `VERSION`.
 """
 
