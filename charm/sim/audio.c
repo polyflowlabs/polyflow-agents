@@ -35,7 +35,10 @@ static bool load_wav(const char *path, int16_t **out, size_t *samples)
     cvt.buf = malloc((size_t)len * (size_t)(cvt.len_mult > 0 ? cvt.len_mult : 1));
     memcpy(cvt.buf, buf, len);
     SDL_FreeWAV(buf);
+    /* SDL_ConvertAudio is what sets len_cvt; a file already in the mic format
+       skips it, and would otherwise read as zero samples. */
     if (cvt.needed) SDL_ConvertAudio(&cvt);
+    else cvt.len_cvt = cvt.len;
     *out = (int16_t *)cvt.buf;
     *samples = (size_t)cvt.len_cvt / 2;
     return true;
