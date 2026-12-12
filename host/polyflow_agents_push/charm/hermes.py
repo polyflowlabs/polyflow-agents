@@ -489,7 +489,14 @@ class FakeHermes(HermesPort):
         return await asyncio.shield(work)
 
     async def _agent(self, conversation: str, text: str, images: List[bytes], listener: TurnListener) -> str:
+        answer = await self._answer(conversation, text, images, listener)
+        first, separator, _ = answer.partition(". ")
+        short = first + "." if separator else answer
+        return json.dumps({"short": short, "full": answer})
+
+    async def _answer(self, conversation: str, text: str, images: List[bytes], listener: TurnListener) -> str:
         await asyncio.sleep(self.delay)
+        text = text.split("\n\nUser request:\n", 1)[-1]
         lowered = text.lower()
 
         if "delete" in lowered or "approve" in lowered:

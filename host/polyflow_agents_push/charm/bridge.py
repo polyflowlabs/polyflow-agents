@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
@@ -27,8 +28,38 @@ HOUSEKEEPING_S = 30.0
 QUESTION_TIMEOUT_S = 5 * 60.0
 # What the agent is told when a question goes unanswered (timeout, dismissed).
 NO_ANSWER = "(No answer from the user. Continue without it, using your best judgement, or stop if you can't.)"
+RESPONSE_FORMAT = (
+    "For this watch, reply with a single JSON object and nothing else: no text before or "
+    'after it, and no Markdown around it. It has two string fields, "short" and "full". '
+    '"short" must be a conversational, self-contained spoken answer of about 15 words or '
+    'fewer. "full" must contain the complete answer with any useful details.'
+)
 
 ACTION_TO_CHOICE = {"approve": "once", "deny": "deny"}
+
+
+def _short_and_full(reply: str) -> Optional[Tuple[str, str]]:
+    """The short and full answers from a model's reply, or None if it has none.
+
+    Models do not always return the bare JSON object they were asked for. They
+    write the answer out first and then the object, fence it in Markdown, or put
+    real line breaks inside its strings. So this takes the last object anywhere
+    in the reply that has both fields, and reads it leniently.
+    """
+    decoder = json.JSONDecoder(strict=False)
+    found = None
+    start = reply.find("{")
+    while start != -1:
+        try:
+            response, _ = decoder.raw_decode(reply, start)
+        except ValueError:
+            response = None
+        if isinstance(response, dict) and all(
+            isinstance(response.get(key), str) and response[key].strip() for key in ("short", "full")
+        ):
+            found = (response["short"].strip(), response["full"].strip())
+        start = reply.find("{", start + 1)
+    return found
 
 
 class Transport(Protocol):
@@ -45,9 +76,10 @@ class Transport(Protocol):
 class Device:
     """One connected charm."""
 
-    def __init__(self, device_id: str, transport: Transport) -> None:
+    def __init__(self, device_id: str, transport: Transport, version: int = protocol.VERSION) -> None:
         self.id = device_id
         self.transport = transport
+        self.version = version
         self.state: Dict[str, Any] = {"raised": False, "dnd": False, "battery": None, "charging": False}
         self.sent_cards: set = set()
         self.ptt: Optional[bytearray] = None
@@ -250,7 +282,8 @@ class Bridge:
             await refuse("expected hello", 4400)
             return None
 
-        if int(hello.get("v") or 0) != protocol.VERSION:
+        version = int(hello.get("v") or 0)
+        if version not in (1, protocol.VERSION):
             await refuse(f"protocol version {hello.get('v')} unsupported; bridge speaks {protocol.VERSION}", 4426)
             return None
 
@@ -273,7 +306,7 @@ class Bridge:
         if old is not None:
             await self._safe(old.transport.close(4409))
 
-        device = Device(device_id or "anonymous", transport)
+        device = Device(device_id or "anonymous", transport, version)
         device.state.update(
             {
                 "battery": hello.get("battery"),
@@ -286,7 +319,7 @@ class Bridge:
 
         await device.send(
             "welcome",
-            v=protocol.VERSION,
+            v=version,
             device_id=device.id,
             server_time=int(time.time()),
             accent=self.accent,
@@ -425,7 +458,9 @@ class Bridge:
 
         await self._await_reply(
             device,
-            lambda listener: self.hermes.run_turn(self._conversation(device), prompt, images, listener),
+            lambda listener: self.hermes.run_turn(
+                self._conversation(device), f"{RESPONSE_FORMAT}\n\nUser request:\n{prompt}", images, listener
+            ),
         )
 
     def _conversation(self, device: Device) -> str:
@@ -450,8 +485,21 @@ class Bridge:
             if self._waiting.get(device.id) is task:
                 del self._waiting[device.id]
 
-        await device.send("turn", state="speaking", text=protocol.clamp_text(reply, 600))
-        device.speech = asyncio.create_task(self._speak(device, reply))
+        parts = _short_and_full(reply)
+        if parts:
+            short, full = parts
+        else:
+            logger.warning("[charm] agent did not return a valid short and full response")
+            short = "I couldn't prepare a short answer. Tap Show more for the response."
+            full = reply
+
+        if device.version == 1:
+            await device.send("turn", state="speaking", text=protocol.clamp_text(full, 600))
+            spoken = full
+        else:
+            spoken = protocol.clamp_text(short, 160)
+            await device.send("turn", state="speaking", text=spoken, full_text=full)
+        device.speech = asyncio.create_task(self._speak(device, spoken))
 
     def _listener(self, device: Device) -> TurnListener:
         async def listener(kind: str, payload: Dict[str, Any]) -> None:

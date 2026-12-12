@@ -221,7 +221,9 @@ for the down channel (§8).
 ## 4. The device protocol
 
 JSON text frames for control, binary frames for audio. Versioned from the
-first frame. The device never sees a Hermes type.
+first frame. The device never sees a Hermes type. Protocol 2 adds expanded
+responses; the bridge also accepts protocol 1 devices with their original
+caption and speech behavior. Update the bridge before updating a device.
 
 **Device → bridge**
 
@@ -239,7 +241,7 @@ first frame. The device never sees a Hermes type.
 
 | Frame | Meaning |
 |---|---|
-| `turn {state: listening\|thinking\|speaking\|done\|error, text?}` | Drives the avatar and the caption |
+| `turn {state: listening\|thinking\|speaking\|done\|error, text?, full_text?}` | Drives the avatar and caption; `full_text` contains the expanded reply |
 | `say {mime, bytes}` (binary, chunked) | TTS of the reply. MP3, which `esp_audio_codec` decodes |
 | `card {id, urgency, title, body, actions[], expires_at, source}` | A proactive item or an approval (§5) |
 | `card.revoke {id}` | Resolved elsewhere (for example on the phone) or expired. Mirrors the data-only `resolved` push the app already gets |
@@ -254,8 +256,9 @@ first frame. The device never sees a Hermes type.
 3. It submits that text as a turn on the charm's own session, on the **charm
    profile** (§5.1), through the same in-process gateway the app's turns use.
    An approval raised mid-turn becomes a `card` with `urgency: now`.
-4. On the settled reply it sends `turn {speaking, text}` and the result of
-   `/api/audio/speak` as `say`.
+4. The model returns a conversational short answer and a complete answer.
+   The bridge sends both in `turn {speaking, text, full_text}` and speaks the
+   short answer. The device offers the full answer through **Show more**.
 
 That is push-to-talk, the same descoping as architecture §7.9: Hermes has no
 duplex audio channel, so there is no barge-in. A tap during playback stops it.
