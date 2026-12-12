@@ -29,6 +29,8 @@ SAY_CHUNK_BYTES = 8 * 1024
 # What a card may offer. Anything else from a model is dropped, not shown.
 CARD_ACTIONS = ("approve", "deny", "done", "snooze", "more", "dismiss")
 URGENCIES = ("now", "glance", "digest")
+# A question card's buttons are answers, not actions: this is what fits on one.
+ANSWER_MAX = 11
 
 TURN_STATES = ("listening", "thinking", "speaking", "done", "error")
 
@@ -70,7 +72,8 @@ def card_frame(card: Dict[str, Any]) -> str:
     return encode(
         "card",
         id=card["id"],
-        kind=card.get("kind", "proposal"),
+        # The device knows a question as `clarify`, whoever is asking.
+        kind="clarify" if card.get("kind") == "question" else card.get("kind", "proposal"),
         urgency=card["tier"],
         title=card.get("title", ""),
         body=card.get("body", ""),

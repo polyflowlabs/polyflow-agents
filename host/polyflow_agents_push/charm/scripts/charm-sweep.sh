@@ -19,6 +19,25 @@ RECENT_S=2700 # a sweep is every 30 min; overlap a little so nothing slips betwe
 echo "Now: $(date '+%A %Y-%m-%d %H:%M %Z (UTC%z)')"
 
 echo
+echo "## Things the user asked you to watch"
+WATCHES="${POLYFLOW_CHARM_HOME:-$HOME/.hermes/polyflow_agents_push/charm}/watches.json"
+"$PY" -c '
+import json, sys, time
+try:
+    watches = [w for w in json.load(open(sys.argv[1])) if float(w.get("until") or 0) > time.time()]
+except (OSError, ValueError):
+    watches = []
+for w in watches:
+    print("- id %s: %s (asked %d h ago)" % (w.get("id"), w.get("what"), (time.time() - float(w.get("created") or 0)) / 3600))
+if watches:
+    print("Check each of these now, with one web search or command each. If it has happened, "
+          "return a card that says so, with urgency \"now\" and dedupe_key exactly \"watch:<id>\". "
+          "If it has not happened yet, return no card for it.")
+else:
+    print("(nothing)")
+' "$WATCHES"
+
+echo
 echo "## Agent work on this host (kanban)"
 for status in blocked review running; do
     timeout 20 hermes kanban list --status "$status" --json 2>/dev/null |

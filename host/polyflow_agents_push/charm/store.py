@@ -95,6 +95,70 @@ def locked(name: str) -> Iterator[None]:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+# ── Watches ──────────────────────────────────────────────────────────────────
+#
+# Things the person asked to be told about ("tell me when the PR merges").
+# The bridge records them from a turn; every sweep reads them (charm-sweep.sh),
+# checks each, and proposes a card keyed `watch:<id>` when it has happened,
+# which is also what ends the watch.
+
+WATCH_MAX = 12
+WATCH_DEFAULT_DAYS = 7
+
+
+def watches_path() -> Path:
+    return ensure_root() / "watches.json"
+
+
+def load_watches(now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """The watches still running. Expired ones are not returned."""
+    now = time.time() if now is None else now
+    data = read_json(watches_path(), [])
+
+    return [w for w in data if isinstance(w, dict) and float(w.get("until") or 0) > now] if isinstance(data, list) else []
+
+
+def add_watch(what: str, days: Any = None, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    now = time.time() if now is None else now
+    what = " ".join(str(what or "").split())[:300]
+
+    if not what:
+        return None
+
+    try:
+        days = min(max(float(days), 1.0 / 24), 90.0)
+    except (TypeError, ValueError):
+        days = WATCH_DEFAULT_DAYS
+
+    with locked("watches"):
+        watches = load_watches(now)
+        watch = {"id": secrets.token_hex(3), "what": what, "created": now, "until": now + days * 86400}
+        watches = (watches + [watch])[-WATCH_MAX:]
+        write_json_atomic(watches_path(), watches)
+
+    return watch
+
+
+def remove_watch(watch_id: str = "", *, matching: str = "") -> List[Dict[str, Any]]:
+    """End a watch by id, or every watch whose description shares a word with `matching`."""
+    words = {w for w in matching.lower().split() if len(w) > 3}
+
+    def hit(watch: Dict[str, Any]) -> bool:
+        if watch_id:
+            return watch.get("id") == watch_id
+
+        return bool(words & set(str(watch.get("what", "")).lower().split()))
+
+    with locked("watches"):
+        watches = load_watches()
+        removed = [w for w in watches if hit(w)]
+
+        if removed:
+            write_json_atomic(watches_path(), [w for w in watches if not hit(w)])
+
+    return removed
+
+
 # ── Config ───────────────────────────────────────────────────────────────────
 
 

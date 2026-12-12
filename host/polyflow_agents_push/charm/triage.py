@@ -92,6 +92,9 @@ def parse(text: str, *, source: str = "triage") -> Tuple[bool, List[Proposal]]:
                 actions=tuple(str(a) for a in actions) if isinstance(actions, list) else ("done", "snooze"),
                 expires_at=_parse_time(item.get("expires_at")),
                 source=str(item.get("source") or source),
+                # The only kind a model may choose. Approvals and clarifies
+                # come from a halted turn, never from triage.
+                kind="question" if item.get("kind") == "question" else "proposal",
                 why=str(item.get("why") or "")[:500],
             )
         )

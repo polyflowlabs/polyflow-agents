@@ -39,7 +39,12 @@ RESPONSE_FORMAT = (
     '"place": "Atlanta"}, where "condition" is one of clear, cloudy, rain, snow, storm or fog. '
     'When the answer is one number or short figure: {"kind": "stat", "value": "3h 12m", '
     '"label": "until your flight"}, with "value" at most 8 characters. For any other answer, '
-    'leave "widget" out.'
+    'leave "widget" out.\n'
+    "When the user asks you to watch for something, or to tell them when something happens, "
+    'do not promise to remember: add "watch": {"what": "what to check and what counts as it '
+    'having happened, complete enough to act on without this conversation", "days": 7}, and say '
+    'in "short" that you will let them know. When they ask you to stop watching something, '
+    'add "unwatch" with a few words naming it.'
 )
 WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
 
@@ -68,7 +73,10 @@ MOMENT_CONTRACT = (
     '{"type": "charm.triage", "items": [{"dedupe_key": "stable-id", "urgency": "glance", '
     '"title": "at most 60 characters", "body": "at most 200 characters, plain text", '
     '"actions": ["done"]}]}\n'
-    'With nothing worth a card, answer {"type": "charm.triage", "items": []}.'
+    'With nothing worth a card, answer {"type": "charm.triage", "items": []}.\n'
+    "If one answer from the user would let you do something useful for them, you may ask instead "
+    'of tell: give one item "kind": "question", with the question as its title and, as "actions", '
+    "up to two answers of at most 10 characters each."
     "\n\nFacts gathered just now:\n"
 )
 
@@ -128,9 +136,9 @@ def _widget(raw: Any) -> Optional[Dict[str, str]]:
     return None
 
 
-def _short_and_full(reply: str) -> Optional[Tuple[str, str, Optional[Dict[str, str]]]]:
-    """The short and full answers from a model's reply, with its widget if it
-    sent one, or None if the reply has no answers.
+def _short_and_full(reply: str) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    """The short and full answers from a model's reply, with the object they
+    came in (for its widget and watches), or None if the reply has no answers.
 
     Models do not always return the bare JSON object they were asked for. They
     write the answer out first and then the object, fence it in Markdown, or put
@@ -148,7 +156,7 @@ def _short_and_full(reply: str) -> Optional[Tuple[str, str, Optional[Dict[str, s
         if isinstance(response, dict) and all(
             isinstance(response.get(key), str) and response[key].strip() for key in ("short", "full")
         ):
-            found = (response["short"].strip(), response["full"].strip(), _widget(response.get("widget")))
+            found = (response["short"].strip(), response["full"].strip(), response)
         start = reply.find("{", start + 1)
     return found
 
@@ -294,6 +302,10 @@ class Bridge:
             return None
 
         card = decision.card
+
+        # A card for a watch is the watch coming true, which ends it.
+        if proposal.dedupe_key.startswith("watch:"):
+            store.remove_watch(proposal.dedupe_key[len("watch:"):])
 
         if proposal.ref:
             self._card_refs[card["id"]] = {"kind": proposal.kind, **proposal.ref}
@@ -588,8 +600,19 @@ class Bridge:
 
         follow_up = self._follow_ups.pop(device.id, None)
 
-        if follow_up:
+        if follow_up and follow_up.get("question"):
+            prompt = (
+                f"(You asked the user on their watch: \"{follow_up.get('title')}\" {follow_up.get('body')}\n"
+                f"Their answer follows. Act on it if you can, and tell them what you did.)\n{text}"
+            )
+        elif follow_up:
             prompt = f"(About the card \"{follow_up.get('title')}\": {follow_up.get('body')})\n{text}"
+
+        watches = store.load_watches()
+
+        if watches:
+            listed = "; ".join(str(w["what"]) for w in watches)
+            prompt = f"(You are already watching for the user: {listed})\n{prompt}"
 
         images, device.images = device.images, []
 
@@ -599,6 +622,20 @@ class Bridge:
                 self._conversation(device), f"{RESPONSE_FORMAT}\n\nUser request:\n{prompt}", images, listener
             ),
         )
+
+    def _keep_watches(self, response: Dict[str, Any]) -> None:
+        """Start or end the watches a reply asked for (store.py, "Watches")."""
+        watch = response.get("watch")
+
+        if isinstance(watch, dict) and str(watch.get("what") or "").strip():
+            kept = store.add_watch(str(watch["what"]), watch.get("days"))
+            logger.info("[charm] watching: %s", kept and kept["what"])
+
+        unwatch = response.get("unwatch")
+
+        if isinstance(unwatch, str) and unwatch.strip():
+            ended = store.remove_watch(matching=unwatch)
+            logger.info("[charm] stopped %d watch(es) matching %r", len(ended), unwatch)
 
     def _conversation(self, device: Device) -> str:
         return f"charm:{device.id}"
@@ -625,7 +662,9 @@ class Bridge:
         parts = _short_and_full(reply)
         widget = None
         if parts:
-            short, full, widget = parts
+            short, full, response = parts
+            widget = _widget(response.get("widget"))
+            self._keep_watches(response)
         else:
             logger.warning("[charm] agent did not return a valid short and full response")
             short = "I couldn't prepare a short answer. Tap Show more for the response."
@@ -778,7 +817,34 @@ class Bridge:
         await self._give_up_question(owner or device.id, {**(question or {}), "card_id": card_id}, f"card {action}")
         self.gate.mark(card_id, "dismissed" if action == "dismiss" else "acted")
 
+    async def _question_answered(self, device: Device, card: Dict[str, Any], answer: str) -> None:
+        """A button on a card the agent asked unprompted.
+
+        A button that is an answer starts a turn with it, so the agent can act
+        and the person sees what it did. `more` means "I'll say it": the next
+        push-to-talk is the answer.
+        """
+        self.gate.mark(card["id"], "acted")
+        await self._broadcast_revoke(card["id"])
+        self._follow_ups[device.id] = {"title": card.get("title"), "body": card.get("body"), "question": True}
+
+        if answer == "more":
+            return
+
+        if device.turn is not None and not device.turn.done():
+            await device.send("error", code="busy", message="a turn is already running")
+            return
+
+        self._stop_speech(device)
+        device.turn = asyncio.create_task(self._run_turn(device, answer))
+
     async def _card_action(self, device: Device, card_id: str, action: str, frame: Dict[str, Any]) -> None:
+        asked = self.gate.card(card_id) or {}
+
+        if asked.get("kind") == "question" and action in (asked.get("actions") or []) and action != "dismiss":
+            await self._question_answered(device, asked, action)
+            return
+
         if action not in protocol.CARD_ACTIONS:
             raise protocol.ProtocolError(f"unknown action {action!r}")
 
