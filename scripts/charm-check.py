@@ -293,10 +293,70 @@ def wire() -> None:
         adapter._push_cron_delivery("x", "Cronjob Response: backup\n-----\n\nBackup finished.", flush=0.0)
         check("ordinary cron output still pushes", len(pushed_texts) == 1)
 
+        # A turn that halts on a question (the fake asks when it hears "remind").
+        def speaking_text(ws):
+            frame, _ = recv_until(ws, "turn", limit=80)
+            while frame["state"] != "speaking":
+                frame, _ = recv_until(ws, "turn", limit=80)
+            recv_until(ws, "say.end", limit=80)
+            recv_until(ws, "turn", limit=80)
+            return frame["text"]
+
+        ws.send_text(json.dumps({"type": "text", "text": "remind me tomorrow"}))
+        question, _ = recv_until(ws, "card", limit=60)
+        check("a question mid-turn is a card", question["kind"] == "clarify" and "Remind you" in question["body"])
+        ws.send_text(json.dumps({"type": "card.action", "id": question["id"], "action": "dismiss"}))
+        check("dismissing a question lets the turn carry on", "No answer" in speaking_text(ws))
+
+        ws.send_text(json.dumps({"type": "text", "text": "remind me later"}))
+        question, _ = recv_until(ws, "card", limit=60)
+        ws.send_text(json.dumps({"type": "card.action", "id": question["id"], "action": "more", "answer": "water the plants"}))
+        check("a typed answer to a question is used", "water the plants" in speaking_text(ws))
+
+        ws.send_text(json.dumps({"type": "text", "text": "remind me tonight"}))
+        recv_until(ws, "card", limit=60)
+
         status = client.get(f"{PREFIX}/charm/status").json()
         check("status lists the device without its token", status["devices"][0]["id"] == "sim" and "t0k" not in json.dumps(status))
 
+    # The device dropped while the agent was halted on that last question.
+    # Reconnected, what it says next is still the answer, and the reply that
+    # nobody was waiting for any more comes back to it.
+    with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "v": 1, "device_id": "sim", "token": "t0k", "fw": "test"}))
+        recv_until(ws, "welcome")
+        ws.send_text(json.dumps({"type": "text", "text": "call mom at six"}))
+        frame, _ = recv_until(ws, "turn", limit=80)
+        while frame["state"] != "speaking":
+            frame, _ = recv_until(ws, "turn", limit=80)
+        check("after a reconnect, the next utterance answers the pending question", "call mom at six" in frame["text"])
+
     api.charm_bridge.reset_bridge()
+
+
+def questions() -> None:
+    """A question nobody answers stops holding the conversation."""
+    import asyncio
+
+    print("questions")
+    gate_mod, _, _ = load_package()
+    bridge_mod = importlib.import_module("polyflow_agents_push_plugin.charm.bridge")
+    hermes = importlib.import_module("polyflow_agents_push_plugin.charm.hermes")
+
+    async def scenario():
+        fake = hermes.FakeHermes(delay=0)
+        bridge = bridge_mod.Bridge(fake, gate_mod.Gate({"quiet_start": None, "quiet_end": None}, localtime=noon), require_token=False)
+        loop = asyncio.get_running_loop()
+        stale, fresh = loop.create_future(), loop.create_future()
+        fake.clarifies.update({"old": stale, "new": fresh})
+        bridge._questions["a"] = {"request_id": "old", "card_id": None, "at": time.monotonic() - bridge_mod.QUESTION_TIMEOUT_S - 1}
+        bridge._questions["b"] = {"request_id": "new", "card_id": None, "at": time.monotonic()}
+        await bridge.housekeeping()
+        return stale, fresh, dict(bridge._questions)
+
+    stale, fresh, left = asyncio.run(scenario())
+    check("an unanswered question times out with a no-answer reply", stale.done() and stale.result().startswith("(No answer"))
+    check("a recent question is left waiting", not fresh.done() and list(left) == ["b"])
 
 
 def client() -> None:
@@ -341,6 +401,7 @@ def client() -> None:
             return
         await socket_.accept()
         approved = asyncio.Event()
+        runtime = {"id": "rt-1"}
         while True:
             try:
                 frame = json.loads(await socket_.receive_text())
@@ -350,9 +411,17 @@ def client() -> None:
             method, params, rid = frame["method"], frame.get("params") or {}, frame["id"]
 
             def event(kind, payload):
-                return {"jsonrpc": "2.0", "method": "event", "params": {"type": kind, "session_id": "rt-1", "payload": payload}}
+                return {"jsonrpc": "2.0", "method": "event", "params": {"type": kind, "session_id": runtime["id"], "payload": payload}}
 
-            if method == "session.create":
+            if method == "session.resume":
+                seen.setdefault("resumed", []).append(params.get("session_id"))
+                if params.get("session_id") == "st-1":
+                    runtime["id"] = "rt-2"
+                    await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"session_id": "rt-2"}}))
+                else:
+                    await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"message": "session not found"}}))
+            elif method == "session.create":
+                runtime["id"] = "rt-1"
                 await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"session_id": "rt-1", "stored_session_id": "st-1"}}))
             elif method == "approval.respond":
                 await socket_.send_text(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"resolved": 1}}))
@@ -399,26 +468,60 @@ def client() -> None:
 
         reply = await client_.run_turn("charm:sim", "turn on the lights", [], listener)
         await client_.close()
-        return text, spoken, events, reply, client_.stored_session("charm:sim")
+        first_rpc, first_prompt = list(seen["rpc"]), dict(seen.get("prompt", {}))
 
-    text, spoken, events, reply, stored = asyncio.run(scenario())
+        # A restart: a new client given the saved map resumes, not creates.
+        remembered = {}
+        config = {"url": f"http://127.0.0.1:{port}", "token": "secret"}
+
+        async def approve(kind, payload, c=None):
+            if kind == "approval":
+                await restarted.respond_approval(payload["request_id"], "once", payload.get("session_id"))
+
+        restarted = hermes.HermesClient(config, sessions={"charm:sim": "st-1"}, remember=remembered.__setitem__)
+        seen["rpc"].clear()
+        resumed_reply = await restarted.run_turn("charm:sim", "again", [], approve)
+        resumed_rpc, resumed_prompt = list(seen["rpc"]), dict(seen.get("prompt", {}))
+        await restarted.close()
+
+        # A saved session the host no longer has: start a new one, and save it.
+        restarted = hermes.HermesClient(config, sessions={"charm:sim": "gone"}, remember=remembered.__setitem__)
+        seen["rpc"].clear()
+        await restarted.run_turn("charm:sim", "again", [], approve)
+        fallback_rpc = list(seen["rpc"])
+        await restarted.close()
+
+        return (
+            text, spoken, events, reply, client_.stored_session("charm:sim"),
+            first_rpc, first_prompt, resumed_reply, resumed_rpc, resumed_prompt, fallback_rpc, remembered,
+        )
+
+    (
+        text, spoken, events, reply, stored,
+        first_rpc, first_prompt, resumed_reply, resumed_rpc, resumed_prompt, fallback_rpc, remembered,
+    ) = asyncio.run(scenario())
     server.should_exit = True
     thread.join(5)
 
     check("transcribe sends a WAV data URL and trims the transcript", text == "turn on the lights")
     check("REST carries the bearer token and the profile", seen["auth"] == ["Bearer secret"] and seen.get("profile") == "charm")
     check("speak decodes the data URL", spoken == ("audio/mpeg", b"ID3\x00\x00\x00"))
-    check("a turn creates a session, then submits", seen["rpc"][:2] == ["session.create", "prompt.submit"])
-    check("submit goes to the runtime session id", seen.get("prompt", {}).get("session_id") == "rt-1")
+    check("a turn creates a session, then submits", first_rpc[:2] == ["session.create", "prompt.submit"])
+    check("submit goes to the runtime session id", first_prompt.get("session_id") == "rt-1")
     check("approval events reach the listener with the stored id", events and events[0][0] == "approval" and events[0][1]["session_id"] == "st-1")
     check("the approval answer is sent as a gateway choice", seen.get("choice") == "once")
     check("deltas assemble into the reply", reply == "Lights are on.")
     check("the conversation remembers its stored session", stored == "st-1")
+    check("after a restart, a saved session is resumed rather than recreated", resumed_rpc[:2] == ["session.resume", "prompt.submit"] and resumed_reply == "Lights are on.")
+    check("the resumed turn runs in the runtime id resume returned", resumed_prompt.get("session_id") == "rt-2")
+    check("a saved session the host lost falls back to a new one", fallback_rpc[:3] == ["session.resume", "session.create", "prompt.submit"])
+    check("the new session is saved for next time", remembered == {"charm:sim": "st-1"})
 
 
 def main() -> int:
     rules()
     wire()
+    questions()
     client()
 
     if failures:

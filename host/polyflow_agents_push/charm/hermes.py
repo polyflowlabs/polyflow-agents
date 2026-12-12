@@ -84,6 +84,15 @@ class HermesPort:
         """Run one turn in the conversation named `conversation`; return the reply."""
         raise NotImplementedError
 
+    async def continue_turn(self, conversation: str, listener: TurnListener) -> str:
+        """Wait out a turn already running in `conversation` and return its reply.
+
+        For a turn that halted on a question, was abandoned by whoever was
+        waiting on it (the device disconnected), and has just been answered:
+        the host carries on, and its reply needs somewhere to go.
+        """
+        raise NotImplementedError
+
     async def respond_approval(self, request_id: str, choice: str, session_id: Optional[str] = None) -> bool:
         raise NotImplementedError
 
@@ -107,7 +116,13 @@ class HermesClient(HermesPort):
       profile   the Hermes profile turns run under (the `charm` profile)
     """
 
-    def __init__(self, config: Dict[str, Any]) -> None:
+    def __init__(
+        self,
+        config: Dict[str, Any],
+        *,
+        sessions: Optional[Dict[str, str]] = None,
+        remember: Optional[Callable[[str, str], None]] = None,
+    ) -> None:
         self.base = str(config.get("url") or "http://127.0.0.1:9119").rstrip("/")
         self.token = str(config.get("token") or "") or None
         self.username = config.get("username")
@@ -126,8 +141,10 @@ class HermesClient(HermesPort):
         self._pending: Dict[int, asyncio.Future] = {}
         # Runtime session id → queue of events for the turn running in it.
         self._listeners: Dict[str, asyncio.Queue] = {}
-        # Conversation name → stored session id, and stored → runtime.
-        self._stored: Dict[str, str] = {}
+        # Conversation name → stored session id, and stored → runtime. The
+        # first survives restarts (`remember`); runtime ids never do.
+        self._stored: Dict[str, str] = dict(sessions or {})
+        self._remember = remember
         self._runtime: Dict[str, str] = {}
 
     # ── REST ────────────────────────────────────────────────────────────
@@ -295,14 +312,29 @@ class HermesClient(HermesPort):
 
         profile = {"profile": self.profile} if self.profile else {}
 
+        runtime = ""
+
         if stored:
-            result = await self._rpc("session.resume", {"session_id": stored, **profile})
-            runtime = str((result or {}).get("session_id") or stored)
-        else:
+            try:
+                result = await self._rpc("session.resume", {"session_id": stored, **profile})
+                runtime = str((result or {}).get("session_id") or stored)
+            except HermesError as exc:
+                # Deleted on the host, or from another profile: start afresh
+                # rather than failing every turn on a session that is gone.
+                logger.warning("[charm] could not resume %s (%s); starting a new session", stored, exc)
+                stored = None
+
+        if not stored:
             result = await self._rpc("session.create", {"cwd": "", **profile})
             runtime = str(result["session_id"])
             stored = str(result.get("stored_session_id") or runtime)
             self._stored[conversation] = stored
+
+            if self._remember is not None:
+                try:
+                    self._remember(conversation, stored)
+                except OSError:
+                    logger.warning("[charm] could not save the session for %s", conversation, exc_info=True)
 
         self._runtime[stored] = runtime
 
@@ -332,34 +364,48 @@ class HermesClient(HermesPort):
                 timeout=PROMPT_SUBMIT_TIMEOUT_S,
             )
 
-            reply = ""
-            deadline = time.monotonic() + TURN_TIMEOUT_S
-
-            while True:
-                remaining = deadline - time.monotonic()
-
-                if remaining <= 0:
-                    raise HermesError("turn timed out")
-
-                event = await asyncio.wait_for(queue.get(), remaining)
-                kind = str(event.get("type") or "")
-                payload = event.get("payload") or {}
-
-                if kind == "message.delta":
-                    reply += str(payload.get("text") or "")
-                elif kind == "message.interim":
-                    reply = str(payload.get("text") or reply)
-                elif kind == "message.complete":
-                    final = payload.get("text") if isinstance(payload, dict) else None
-                    return str(final or reply).strip()
-                elif kind in ("approval.request", "clarify.request"):
-                    await listener(kind.split(".")[0], {**payload, "session_id": self._stored.get(conversation) or runtime})
-                elif kind == "status.update":
-                    await listener("status", payload)
-                elif kind == "error":
-                    raise HermesError(str(payload.get("message") or "the host reported an error"))
+            return await self._collect(conversation, runtime, queue, listener)
         finally:
             self._listeners.pop(runtime, None)
+
+    async def continue_turn(self, conversation: str, listener: TurnListener) -> str:
+        runtime = await self._runtime_for(conversation)
+        queue: asyncio.Queue = asyncio.Queue()
+        self._listeners[runtime] = queue
+
+        try:
+            return await self._collect(conversation, runtime, queue, listener)
+        finally:
+            self._listeners.pop(runtime, None)
+
+    async def _collect(self, conversation: str, runtime: str, queue: asyncio.Queue, listener: TurnListener) -> str:
+        """Read a turn's events until its final message."""
+        reply = ""
+        deadline = time.monotonic() + TURN_TIMEOUT_S
+
+        while True:
+            remaining = deadline - time.monotonic()
+
+            if remaining <= 0:
+                raise HermesError("turn timed out")
+
+            event = await asyncio.wait_for(queue.get(), remaining)
+            kind = str(event.get("type") or "")
+            payload = event.get("payload") or {}
+
+            if kind == "message.delta":
+                reply += str(payload.get("text") or "")
+            elif kind == "message.interim":
+                reply = str(payload.get("text") or reply)
+            elif kind == "message.complete":
+                final = payload.get("text") if isinstance(payload, dict) else None
+                return str(final or reply).strip()
+            elif kind in ("approval.request", "clarify.request"):
+                await listener(kind.split(".")[0], {**payload, "session_id": self._stored.get(conversation) or runtime})
+            elif kind == "status.update":
+                await listener("status", payload)
+            elif kind == "error":
+                raise HermesError(str(payload.get("message") or "the host reported an error"))
 
     async def respond_approval(self, request_id: str, choice: str, session_id: Optional[str] = None) -> bool:
         params: Dict[str, Any] = {"choice": choice, "request_id": request_id}
@@ -403,6 +449,7 @@ class FakeHermes(HermesPort):
     """A scripted host. Say (or type, via `transcript`) a phrase:
 
     - containing "delete" or "approve" → the turn halts on an approval card
+    - containing "remind" → the turn halts on a question (clarify)
     - containing "photo" or a snap attached → it describes "the picture"
     - anything else → an echo, with a short tone as its speech
     """
@@ -411,8 +458,12 @@ class FakeHermes(HermesPort):
         self.transcript = transcript
         self.delay = delay
         self.approvals: Dict[str, asyncio.Future] = {}
+        self.clarifies: Dict[str, asyncio.Future] = {}
         self.turns: List[Dict[str, Any]] = []
         self._seq = itertools.count(1)
+        # A turn runs on the "host" whether or not anyone is waiting on it,
+        # like a real one: the caller's wait is shielded from the work.
+        self._work: Dict[str, asyncio.Task] = {}
 
     async def transcribe(self, wav: bytes) -> str:
         await asyncio.sleep(self.delay)
@@ -424,6 +475,20 @@ class FakeHermes(HermesPort):
 
     async def run_turn(self, conversation: str, text: str, images: List[bytes], listener: TurnListener) -> str:
         self.turns.append({"conversation": conversation, "text": text, "images": len(images)})
+        work = asyncio.ensure_future(self._agent(conversation, text, images, listener))
+        self._work[conversation] = work
+
+        return await asyncio.shield(work)
+
+    async def continue_turn(self, conversation: str, listener: TurnListener) -> str:
+        work = self._work.get(conversation)
+
+        if work is None:
+            raise HermesError("no turn is running in that conversation")
+
+        return await asyncio.shield(work)
+
+    async def _agent(self, conversation: str, text: str, images: List[bytes], listener: TurnListener) -> str:
         await asyncio.sleep(self.delay)
         lowered = text.lower()
 
@@ -438,6 +503,18 @@ class FakeHermes(HermesPort):
             choice = await asyncio.wait_for(future, 300)
 
             return "Done — I removed the old builds." if choice != "deny" else "Okay, I left them alone."
+
+        if "remind" in lowered:
+            request_id = f"clr-{next(self._seq)}"
+            future = asyncio.get_running_loop().create_future()
+            self.clarifies[request_id] = future
+            await listener("clarify", {"request_id": request_id, "question": "Remind you about what, and when?"})
+            answer = await asyncio.wait_for(future, 900)
+
+            if answer.startswith("(No answer"):
+                return "No answer, so I didn't set a reminder."
+
+            return f"Okay, I'll remind you: {answer.rstrip('.')}."
 
         if images or "photo" in lowered:
             return f"That looks like a picture ({len(images)} attached). In the real stack the model would describe it."
@@ -457,7 +534,12 @@ class FakeHermes(HermesPort):
         return True
 
     async def respond_clarify(self, request_id: str, answer: str) -> None:
-        return None
+        future = self.clarifies.pop(request_id, None)
+
+        if future is None or future.done():
+            raise HermesError("no question with that id is waiting")
+
+        future.set_result(answer)
 
 
 def from_config(config: Dict[str, Any]) -> HermesPort:
@@ -466,4 +548,6 @@ def from_config(config: Dict[str, Any]) -> HermesPort:
     if config.get("fake_hermes") or hermes.get("fake"):
         return FakeHermes(str(hermes.get("transcript") or "What's on my calendar today?"))
 
-    return HermesClient(hermes)
+    from . import store
+
+    return HermesClient(hermes, sessions=store.load_sessions(), remember=store.save_session)

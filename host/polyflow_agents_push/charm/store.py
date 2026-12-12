@@ -176,3 +176,28 @@ def take_all() -> List[Dict[str, Any]]:
                 os.unlink(path)
 
     return items
+
+
+# ── Sessions ─────────────────────────────────────────────────────────────────
+
+
+def sessions_path() -> Path:
+    return root() / "sessions.json"
+
+
+def load_sessions() -> Dict[str, str]:
+    """Conversation name → the Hermes session it continues.
+
+    Kept on disk so a restart of `hermes serve` resumes each device's
+    conversation instead of starting it over with no history.
+    """
+    data = read_json(sessions_path(), {})
+
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def save_session(conversation: str, session_id: str) -> None:
+    with locked("sessions"):
+        data = load_sessions()
+        data[conversation] = session_id
+        write_json_atomic(sessions_path(), data, mode=0o600)

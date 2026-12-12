@@ -12,17 +12,21 @@ import asyncio
 import hmac
 import logging
 import time
-from typing import Any, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
 
 from . import protocol, store
 from .gate import Gate, Proposal
-from .hermes import HermesError, HermesPort, pcm_to_wav
+from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
 
 logger = logging.getLogger(__name__)
 
 HELLO_TIMEOUT_S = 10.0
 INBOX_POLL_S = 1.0
 HOUSEKEEPING_S = 30.0
+# A question nobody answers stops blocking the conversation after this long.
+QUESTION_TIMEOUT_S = 5 * 60.0
+# What the agent is told when a question goes unanswered (timeout, dismissed).
+NO_ANSWER = "(No answer from the user. Continue without it, using your best judgement, or stop if you can't.)"
 
 ACTION_TO_CHOICE = {"approve": "once", "deny": "deny"}
 
@@ -49,7 +53,6 @@ class Device:
         self.ptt: Optional[bytearray] = None
         self.snap: Optional[bytearray] = None
         self.images: List[bytes] = []
-        self.follow_up: Optional[Dict[str, Any]] = None
         self.turn: Optional[asyncio.Task] = None
         self.speech: Optional[asyncio.Task] = None
         self.lock = asyncio.Lock()
@@ -86,6 +89,13 @@ class Bridge:
         self._background: Optional[asyncio.Task] = None
         # Cards are routed to approvals by the gate's card id.
         self._card_refs: Dict[str, Dict[str, Any]] = {}
+        # Per device id, not per connection: each survives a reconnect.
+        # A question the agent is halted on, waiting for this device's answer.
+        self._questions: Dict[str, Dict[str, Any]] = {}
+        # A card the person asked to talk about; the next turn is about it.
+        self._follow_ups: Dict[str, Dict[str, Any]] = {}
+        # The task waiting on this device's current turn, if any.
+        self._waiting: Dict[str, Optional[asyncio.Task]] = {}
 
     # ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -129,6 +139,15 @@ class Bridge:
     async def housekeeping(self) -> None:
         for card_id in self.gate.expire():
             await self._broadcast_revoke(card_id)
+
+        # An unanswered question holds the whole conversation: every later
+        # turn queues behind it on the host. Let it go after a while.
+        now = time.monotonic()
+
+        for device_id, question in list(self._questions.items()):
+            if now - float(question.get("at") or now) > QUESTION_TIMEOUT_S:
+                del self._questions[device_id]
+                await self._give_up_question(device_id, question, "no answer in time")
 
         if self.gate.release_digest():
             for device in self.devices.values():
@@ -389,21 +408,52 @@ class Bridge:
         await device.send("turn", state="thinking", heard=protocol.clamp_text(text, 190))
         prompt = text
 
-        if device.follow_up:
-            card = device.follow_up
-            device.follow_up = None
+        # While the agent is halted on a question, what is said next is the
+        # answer, whether or not the card was tapped first. Held by device id,
+        # not on the connection, so a reconnect does not forget it.
+        question = self._questions.pop(device.id, None)
 
-            if card.get("kind") == "clarify":
-                # The next thing said after tapping a question is its answer,
-                # not a new turn: the agent is halted waiting for it.
-                await self.hermes.respond_clarify(str(card.get("request_id")), text)
-                await device.send("turn", state="done", text="Answered.")
-                return
+        if question is not None and await self._answer_question(device, question, text):
+            return
 
-            prompt = f"(About the card \"{card.get('title')}\": {card.get('body')})\n{text}"
+        follow_up = self._follow_ups.pop(device.id, None)
+
+        if follow_up:
+            prompt = f"(About the card \"{follow_up.get('title')}\": {follow_up.get('body')})\n{text}"
 
         images, device.images = device.images, []
 
+        await self._await_reply(
+            device,
+            lambda listener: self.hermes.run_turn(self._conversation(device), prompt, images, listener),
+        )
+
+    def _conversation(self, device: Device) -> str:
+        return f"charm:{device.id}"
+
+    async def _await_reply(self, device: Device, wait: Callable[[TurnListener], Awaitable[str]]) -> None:
+        """Wait for a turn's reply, then show and speak it.
+
+        The wait is registered against the device id while it runs, so a
+        question answered meanwhile knows the reply already has a taker.
+        """
+        task = asyncio.current_task()
+        self._waiting[device.id] = task
+
+        try:
+            reply = await wait(self._listener(device))
+        except (HermesError, asyncio.TimeoutError, ConnectionError) as exc:
+            logger.warning("[charm] turn failed: %s", exc)
+            await self._safe(device.send("turn", state="error", text="The agent didn't answer. Try again?"))
+            return
+        finally:
+            if self._waiting.get(device.id) is task:
+                del self._waiting[device.id]
+
+        await device.send("turn", state="speaking", text=protocol.clamp_text(reply, 600))
+        device.speech = asyncio.create_task(self._speak(device, reply))
+
+    def _listener(self, device: Device) -> TurnListener:
         async def listener(kind: str, payload: Dict[str, Any]) -> None:
             if kind == "approval":
                 await self.propose(
@@ -419,32 +469,74 @@ class Bridge:
                     )
                 )
             elif kind == "clarify":
-                await self.propose(
+                request_id = str(payload.get("request_id") or "")
+                card = await self.propose(
                     Proposal(
                         title="Question",
                         body=str(payload.get("question") or "The agent has a question"),
                         urgency="now",
                         kind="clarify",
                         actions=("more",),
-                        dedupe_key=f"clarify:{payload.get('request_id')}",
+                        dedupe_key=f"clarify:{request_id}",
                         source="clarify",
-                        ref={"request_id": payload.get("request_id")},
+                        ref={"request_id": request_id},
                     )
                 )
+                self._questions[device.id] = {
+                    "request_id": request_id,
+                    "card_id": card["id"] if card else None,
+                    "at": time.monotonic(),
+                }
             elif kind == "status":
                 status = protocol.clamp_text(payload.get("text"), 80)
                 if status:
-                    await self._safe(device.send("turn", state="thinking", status=status))
+                    current = self.devices.get(device.id) or device
+                    await self._safe(current.send("turn", state="thinking", status=status))
 
+        return listener
+
+    async def _answer_question(self, device: Device, question: Dict[str, Any], answer: str) -> bool:
+        """Give a halted turn its answer. False if the question had already gone.
+
+        If the turn that asked is still being waited on, it speaks the reply.
+        If not (the device dropped while the agent was halted), this waits for
+        the reply instead, so it is not lost.
+        """
         try:
-            reply = await self.hermes.run_turn(f"charm:{device.id}", prompt, images, listener)
-        except (HermesError, asyncio.TimeoutError, ConnectionError) as exc:
-            logger.warning("[charm] turn failed: %s", exc)
-            await self._safe(device.send("turn", state="error", text="The agent didn't answer. Try again?"))
-            return
+            await self.hermes.respond_clarify(str(question.get("request_id")), answer)
+        except Exception as exc:
+            # Answered elsewhere, timed out on the host, or lost in a restart:
+            # what was said is then simply a new turn.
+            logger.info("[charm] question %s no longer waiting (%s); treating it as a new turn", question.get("request_id"), exc)
+            await self._retire_question_card(question)
+            return False
 
-        await device.send("turn", state="speaking", text=protocol.clamp_text(reply, 600))
-        device.speech = asyncio.create_task(self._speak(device, reply))
+        await self._retire_question_card(question)
+        waiting = self._waiting.get(device.id)
+
+        if waiting is not None and not waiting.done():
+            await device.send("turn", state="thinking", status="Got it")
+            return True
+
+        await self._await_reply(device, lambda listener: self.hermes.continue_turn(self._conversation(device), listener))
+        return True
+
+    async def _give_up_question(self, device_id: str, question: Dict[str, Any], why: str) -> None:
+        """Let a halted turn carry on without an answer."""
+        try:
+            await self.hermes.respond_clarify(str(question.get("request_id")), NO_ANSWER)
+            logger.info("[charm] question %s for %s: %s; told the agent there is no answer", question.get("request_id"), device_id, why)
+        except Exception as exc:
+            logger.info("[charm] question %s already gone (%s)", question.get("request_id"), exc)
+
+        await self._retire_question_card(question)
+
+    async def _retire_question_card(self, question: Dict[str, Any]) -> None:
+        card_id = question.get("card_id")
+
+        if card_id:
+            self.gate.mark(str(card_id), "acted")
+            await self._broadcast_revoke(str(card_id))
 
     async def _speak(self, device: Device, text: str) -> None:
         try:
@@ -468,6 +560,37 @@ class Bridge:
 
     # ── Card actions ─────────────────────────────────────────────────────
 
+    async def _question_action(self, device: Device, card_id: str, action: str, ref: Dict[str, Any], frame: Dict[str, Any]) -> None:
+        """A button on a question card.
+
+        `more` with a typed answer answers it; `more` alone means "I'll say
+        it", and the question stays pending until the next push-to-talk.
+        Dismissing it tells the agent there is no answer, so the turn is not
+        left halted behind a card nobody will see again.
+        """
+        request_id = str(ref.get("request_id") or "")
+        owner = next((did for did, q in self._questions.items() if q.get("request_id") == request_id), None)
+        question = self._questions.get(owner) if owner else {"request_id": request_id, "card_id": card_id}
+
+        if action == "more":
+            answer = protocol.clamp_text(frame.get("answer"), 500)
+
+            if answer and question is not None:
+                if owner:
+                    del self._questions[owner]
+                # Its reply may be a whole turn away: not on the frame loop.
+                device.turn = asyncio.create_task(self._answer_question(device, question, answer))
+            else:
+                self.gate.mark(card_id, "acted")
+                device.sent_cards.discard(card_id)
+                await self._broadcast_revoke(card_id)
+            return
+
+        if owner:
+            del self._questions[owner]
+        await self._give_up_question(owner or device.id, {**(question or {}), "card_id": card_id}, f"card {action}")
+        self.gate.mark(card_id, "dismissed" if action == "dismiss" else "acted")
+
     async def _card_action(self, device: Device, card_id: str, action: str, frame: Dict[str, Any]) -> None:
         if action not in protocol.CARD_ACTIONS:
             raise protocol.ProtocolError(f"unknown action {action!r}")
@@ -486,17 +609,14 @@ class Bridge:
             await self._broadcast_revoke(card_id)
             return
 
+        if ref.get("kind") == "clarify":
+            await self._question_action(device, card_id, action, ref, frame)
+            return
+
         if action == "more":
             card = self.gate.mark(card_id, "acted")
-            if ref.get("kind") == "clarify":
-                answer = protocol.clamp_text(frame.get("answer"), 500)
-                if answer:
-                    await self.hermes.respond_clarify(str(ref.get("request_id")), answer)
-                else:
-                    # Answer by voice: the next push-to-talk goes to the question.
-                    device.follow_up = {"kind": "clarify", "request_id": ref.get("request_id")}
-            elif card:
-                device.follow_up = {"title": card.get("title"), "body": card.get("body")}
+            if card:
+                self._follow_ups[device.id] = {"title": card.get("title"), "body": card.get("body")}
             await self._broadcast_revoke(card_id)
             return
 
