@@ -98,7 +98,9 @@ def clamp_text(value: Any, limit: int) -> str:
 
 
 # Speech in parts: the first sentence alone, so it is heard soonest, then the
-# rest in runs of whole sentences up to this many characters.
+# rest in runs of whole sentences. A run is at most twice as long as the part
+# before it, so it is synthesized (a few times faster than it plays) before
+# that part has finished playing, and never more than this many characters.
 SAY_PART_CHARS = 220
 # The end of a sentence: its stop, any closing quote or bracket, then space.
 _SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*\s+")
@@ -123,7 +125,7 @@ def speech_parts(text: str) -> List[str]:
     run = ""
 
     for sentence in sentences[1:]:
-        if run and len(run) + 1 + len(sentence) > SAY_PART_CHARS:
+        if run and len(run) + 1 + len(sentence) > min(SAY_PART_CHARS, 2 * len(parts[-1])):
             parts.append(run)
             run = sentence
         else:

@@ -250,6 +250,7 @@ def wire() -> None:
     check("speech is split at sentence ends, the first alone", parts[0] == "It is 3.5 degrees out." and len(parts) > 2)
     check("the parts are the whole text", " ".join(parts) == " ".join(long.split()))
     check("no part is long", all(len(p) <= proto.SAY_PART_CHARS for p in parts))
+    check("each part is ready before the last has played: at most twice its length", all(len(b) <= 2 * len(a) for a, b in zip(parts, parts[1:])))
     check("closing quotes stay with their sentence", proto.speech_parts('He said "go." Then he left.') == ['He said "go."', "Then he left."])
     check("one sentence is one part, and nothing is none", proto.speech_parts("Two meetings.") == ["Two meetings."] and proto.speech_parts(" ") == [])
 
