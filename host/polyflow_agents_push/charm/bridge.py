@@ -190,6 +190,7 @@ class Device:
         self.images: List[bytes] = []
         self.turn: Optional[asyncio.Task] = None
         self.speech: Optional[asyncio.Task] = None
+        self.say_parts = False
         self.lock = asyncio.Lock()
 
     async def send(self, kind: str, **fields: Any) -> None:
@@ -469,6 +470,8 @@ class Bridge:
                 "fw": protocol.opt_str(hello, "fw", 32),
             }
         )
+        # It can play a reply's speech as several clips, one after the other.
+        device.say_parts = bool(hello.get("say_parts"))
         self.devices[device.id] = device
         logger.info("[charm] %s connected (fw %s)", device.id, device.state.get("fw"))
 
@@ -817,20 +820,35 @@ class Bridge:
         return await self.hermes.speak(text)
 
     async def _speak(self, device: Device, text: str, *, ends_turn: bool = True) -> None:
-        try:
-            spoken = await self._synthesize(device, text[:1200])
-        except Exception:
-            logger.warning("[charm] speech failed; caption only", exc_info=True)
-            spoken = None
+        """Say it. To a device that takes speech in parts, sentence by
+        sentence: the first is heard as soon as it is synthesized, and each
+        of the rest is ready before the one before it has finished playing."""
+        text = text[:1200]
+        parts = protocol.speech_parts(text) if device.say_parts else [text]
+        started = time.monotonic()
+        sent = 0
 
-        if spoken:
+        for index, part in enumerate(parts):
+            try:
+                spoken = await self._synthesize(device, part)
+            except Exception:
+                logger.warning("[charm] speech failed; caption only", exc_info=True)
+                spoken = None
+
+            if not spoken:
+                break
+
             mime, audio = spoken
-            await device.send("say.start", mime=mime, bytes=len(audio))
+            if sent == 0:
+                logger.info("[charm] %s: first speech after %.1fs (%d parts)", device.id, time.monotonic() - started, len(parts))
+            await device.send("say.start", mime=mime, bytes=len(audio), part=index)
             for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
                 await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
-            await device.send("say.end")
+            await device.send("say.end", more=index < len(parts) - 1)
+            sent += 1
 
         if ends_turn:
+            # Also the end of the speech, for a device still waiting on a part.
             await device.send("turn", state="done")
 
     def _stop_speech(self, device: Device) -> None:
