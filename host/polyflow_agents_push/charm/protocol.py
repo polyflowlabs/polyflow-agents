@@ -11,7 +11,8 @@ the device side; change one, change both, and bump `VERSION`.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional, Tuple
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = 2
 
@@ -94,6 +95,46 @@ def clamp_text(value: Any, limit: int) -> str:
     text = " ".join(str(value or "").translate(_TYPOGRAPHY).split())
 
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+# Speech in parts: the first sentence alone, so it is heard soonest, then the
+# rest in runs of whole sentences. A run is at most twice as long as the part
+# before it, so it is synthesized (a few times faster than it plays) before
+# that part has finished playing, and never more than this many characters.
+SAY_PART_CHARS = 220
+# The end of a sentence: its stop, any closing quote or bracket, then space.
+_SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*\s+")
+
+
+def speech_parts(text: str) -> List[str]:
+    """`text` as the clips it is spoken in. Joined with spaces they are `text`."""
+    flat = " ".join(text.split())
+    sentences, start = [], 0
+
+    for match in _SENTENCE_END.finditer(flat):
+        sentences.append(flat[start : match.end()].strip())
+        start = match.end()
+
+    if flat[start:].strip():
+        sentences.append(flat[start:].strip())
+
+    if len(sentences) <= 1:
+        return sentences
+
+    parts = [sentences[0]]
+    run = ""
+
+    for sentence in sentences[1:]:
+        if run and len(run) + 1 + len(sentence) > min(SAY_PART_CHARS, 2 * len(parts[-1])):
+            parts.append(run)
+            run = sentence
+        else:
+            run = f"{run} {sentence}".strip()
+
+    if run:
+        parts.append(run)
+
+    return parts
 
 
 def opt_str(frame: Dict[str, Any], key: str, limit: int = 128) -> Optional[str]:

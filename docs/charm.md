@@ -229,7 +229,7 @@ caption and speech behavior. Update the bridge before updating a device.
 
 | Frame | When |
 |---|---|
-| `hello {v, device_id, fw, battery, charging}` | On connect. The bridge registers it in `devices.py` as `kind: "charm"` |
+| `hello {v, device_id, fw, battery, charging, say_parts?}` | On connect. `say_parts: true` says it can play a reply's speech as several clips, one after the other. The bridge registers it in `devices.py` as `kind: "charm"` |
 | `state {raised, charging, battery, dnd}` | On change. `raised` comes from the IMU (§5.4) |
 | `ptt.start {sample_rate: 16000, channels: 1}` then binary PCM, then `ptt.end` | Held talk |
 | `ptt.cancel` | Released too early, or swiped away |
@@ -243,7 +243,7 @@ caption and speech behavior. Update the bridge before updating a device.
 | Frame | Meaning |
 |---|---|
 | `turn {state: listening\|thinking\|speaking\|done\|error, text?, full_text?, widget?}` | Drives the avatar and caption; `full_text` contains the expanded reply. `widget` is drawn in place of the caption: `{kind: weather, temp, condition, high?, low?, place?}` with `condition` one of clear, cloudy, rain, snow, storm, fog, or `{kind: stat, value, label?}`. A device that does not know a widget ignores it |
-| `say {mime, bytes}` (binary, chunked) | TTS of the reply. MP3, which `esp_audio_codec` decodes |
+| `say.start {mime, bytes, part}`, binary chunks, `say.end {more}` | TTS of the reply. MP3, which `esp_audio_codec` decodes. To a device that said `say_parts`, a reply is sent sentence by sentence: the first sentence is one clip, so it is heard as soon as it is synthesized, and the rest follow in runs of whole sentences. `part` counts from 0; a clip with `part` 0 (or none) cuts off whatever is playing, a later one plays after it. `more: true` on `say.end` says another part is coming; `turn {state: done}` ends the speech whatever the last `more` said |
 | `card {id, urgency, title, body, actions[], expires_at, source}` | A proactive item or an approval (§5) |
 | `welcome {v, device_id, server_time, accent, voices[], voice}` | The answer to `hello`. `voices` is what the wearer may choose between, each `{id, name}`, empty when the host has no speech service of its own; `voice` is this device's choice, `""` for the host's own |
 | `voice {voice}` | The choice as it now stands, after a `voice.set`: the new one, or the old one if that voice is not on offer |
