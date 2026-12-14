@@ -250,6 +250,24 @@ def wire() -> None:
         welcome = json.loads(ws.receive_text())
         check("hello is answered with welcome", welcome["type"] == "welcome" and welcome["v"] == 2)
 
+        # A watch may choose its voice from the ones on offer.
+        ids = [v["id"] for v in welcome.get("voices") or []]
+        check("welcome lists the voices on offer, none chosen yet", "am_michael" in ids and welcome.get("voice") == "")
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "am_michael"}))
+        chosen, _ = recv_until(ws, "voice")
+        check("choosing a voice is confirmed", chosen["voice"] == "am_michael")
+        _, seen = recv_until(ws, "say.end")
+        check("and a sample is spoken, outside any turn", "say.start" in seen and ("bytes", 0x03) in seen and "turn" not in seen)
+        check("the choice is kept with the device", store.load_config()["devices"]["sim"].get("voice") == "am_michael")
+        check("and its token is untouched", store.load_config()["devices"]["sim"].get("token") == "t0k")
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "nobody"}))
+        refused, _ = recv_until(ws, "error")
+        still, _ = recv_until(ws, "voice")
+        check("an unknown voice is refused, and the choice stands", refused["code"] == "voice" and still["voice"] == "am_michael")
+        ws.send_text(json.dumps({"type": "voice.set", "voice": ""}))
+        recv_until(ws, "say.end")
+        check("an empty choice goes back to the host's voice", "voice" not in store.load_config()["devices"]["sim"])
+
         ws.send_text(json.dumps({"type": "state", "raised": True}))
         card, _ = recv_until(ws, "card")
         check("raising the device delivers queued glance cards", card["title"] == "Package arrived")

@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tup
 from . import protocol, store, triage
 from .gate import Gate, Proposal
 from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
+from .voices import SAMPLE, Voices
 
 logger = logging.getLogger(__name__)
 
@@ -214,8 +215,11 @@ class Bridge:
         accent: str = "#7C5CFF",
         require_token: bool = True,
         facts: Callable[[], Awaitable[str]] = _sweep_facts,
+        voices: Optional[Voices] = None,
     ) -> None:
         self.hermes = hermes
+        # The voices a device may choose between; None is Hermes's voice only.
+        self.voices = voices
         self.gate = gate
         self.device_tokens = device_tokens or {}
         self.accent = accent
@@ -468,12 +472,17 @@ class Bridge:
         self.devices[device.id] = device
         logger.info("[charm] %s connected (fw %s)", device.id, device.state.get("fw"))
 
+        # The voices on offer, and this device's choice ("" is the host's own).
+        offered = await self.voices.offered() if self.voices else []
+        chosen = self.voices.chosen(device.id) if self.voices else ""
         await device.send(
             "welcome",
             v=version,
             device_id=device.id,
             server_time=int(time.time()),
             accent=self.accent,
+            voices=offered,
+            voice=chosen if any(v["id"] == chosen for v in offered) else "",
         )
         await self.flush(device)
 
@@ -544,6 +553,9 @@ class Bridge:
 
         elif kind == "say.stop":
             self._stop_speech(device)
+
+        elif kind == "voice.set":
+            await self._set_voice(device, protocol.opt_str(frame, "voice", 32) or "")
 
         elif kind == "snap.start":
             device.snap = bytearray()
@@ -771,9 +783,42 @@ class Bridge:
             self.gate.mark(str(card_id), "acted")
             await self._broadcast_revoke(str(card_id))
 
-    async def _speak(self, device: Device, text: str) -> None:
+    async def _set_voice(self, device: Device, voice: str) -> None:
+        """The device chose a voice ("" for the host's own). Say a line in it."""
+        offered = await self.voices.offered() if self.voices else []
+
+        if voice and not any(v["id"] == voice for v in offered):
+            await device.send("error", code="voice", message="That voice is not available")
+            await device.send("voice", voice=self.voices.chosen(device.id) if self.voices else "")
+            return
+
+        if self.voices:
+            self.voices.choose(device.id, voice)
+        logger.info("[charm] %s chose voice %s", device.id, voice or "(host default)")
+        await device.send("voice", voice=voice)
+
+        # A sample, unless he is in the middle of a turn.
+        if device.turn is None or device.turn.done():
+            self._stop_speech(device)
+            device.speech = asyncio.create_task(self._speak(device, SAMPLE, ends_turn=False))
+
+    async def _synthesize(self, device: Device, text: str) -> Optional[Tuple[str, bytes]]:
+        """Speech in the device's chosen voice, or failing that in Hermes's."""
+        voice = self.voices.chosen(device.id) if self.voices else ""
+
+        if voice:
+            try:
+                spoken = await self.voices.speak(text, voice)
+                if spoken:
+                    return spoken
+            except Exception:
+                logger.warning("[charm] voice %s failed; using the host's", voice, exc_info=True)
+
+        return await self.hermes.speak(text)
+
+    async def _speak(self, device: Device, text: str, *, ends_turn: bool = True) -> None:
         try:
-            spoken = await self.hermes.speak(text[:1200])
+            spoken = await self._synthesize(device, text[:1200])
         except Exception:
             logger.warning("[charm] speech failed; caption only", exc_info=True)
             spoken = None
@@ -785,7 +830,8 @@ class Bridge:
                 await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
             await device.send("say.end")
 
-        await device.send("turn", state="done")
+        if ends_turn:
+            await device.send("turn", state="done")
 
     def _stop_speech(self, device: Device) -> None:
         if device.speech is not None and not device.speech.done():
@@ -917,6 +963,7 @@ def get_bridge() -> Bridge:
 
     if _bridge is None:
         from .hermes import from_config
+        from .voices import from_config as voices_from_config
 
         config = store.load_config()
         tokens = {did: str(d.get("token") or "") for did, d in (config.get("devices") or {}).items()}
@@ -926,6 +973,7 @@ def get_bridge() -> Bridge:
             device_tokens=tokens,
             accent=str(config.get("accent") or "#7C5CFF"),
             require_token=not config.get("insecure_dev", False),
+            voices=voices_from_config(config),
         )
 
     return _bridge
