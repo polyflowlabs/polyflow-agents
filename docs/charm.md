@@ -376,6 +376,21 @@ is a contract, not prose:
 `items: []` is the expected and most common answer. `why` is never shown on the
 device. It is logged so a bad interruption can be traced to its reasoning.
 
+It also has a tool of its own, `weather` (`charm/plugins/charm_weather`): now,
+the next 24 hours and 7 days from Open-Meteo, in one call with no key. Without
+it a model searches the web and reads a page, which took 3 to 37 seconds, or
+makes the figures up. It is a separate plugin because Hermes loads plugins per
+profile: this way only the charm profile has the tool. To install it, copy the
+folder into the profile's `plugins/` directory, then:
+
+```sh
+hermes -p charm plugins enable charm_weather --no-allow-tool-override
+```
+
+and set `tools.tool_search.enabled: 'off'` in the profile's `config.yaml`.
+Hermes otherwise keeps plugin tools behind a search step, which costs two more
+model calls, and small models ask a question or guess instead of searching.
+
 ### 5.2 Where proposals come from
 
 | Source | Mechanism | Exists today? |
