@@ -739,6 +739,11 @@ def responses() -> None:
     frame, spoken = asyncio.run(scenario(json.dumps({"short": "Clear and 39.", "full": full, "widget": weather})))
     check("a weather widget is sent, with a condition the watch can draw",
           frame["widget"] == {"kind": "weather", "temp": "39°", "condition": "cloudy", "high": "52°", "place": "Atlanta"})
+    unfilled = {**weather, "temp": "<degrees now>°"}
+    frame, spoken = asyncio.run(scenario(json.dumps({"short": "Clear.", "full": full, "widget": unfilled})))
+    check("a weather widget with no temperature in it is left out", "widget" not in frame)
+    check("the reply instructions hold no weather a model could repeat",
+          not any(c.isdigit() for c in bridge_mod.RESPONSE_FORMAT.split('"weather"')[1].split("}")[0]))
     frame, spoken = asyncio.run(scenario(json.dumps(
         {"short": "About three hours.", "full": full, "widget": {"kind": "stat", "value": "3h 12m", "label": "to boarding"}})))
     check("a figure widget is sent", frame["widget"] == {"kind": "stat", "value": "3h 12m", "label": "to boarding"})
@@ -755,6 +760,63 @@ def responses() -> None:
     frame, spoken = asyncio.run(scenario("The agent returned plain text."))
     check("malformed model output is reported while preserving the answer",
           "couldn't" in spoken and frame["full_text"] == "The agent returned plain text.")
+
+
+def weather_tool() -> None:
+    """The charm profile's own plugin, against canned Open-Meteo replies."""
+    print("weather")
+    folder = PLUGIN / "charm" / "plugins" / "charm_weather"
+    spec = importlib.util.spec_from_file_location("charm_weather", folder / "__init__.py", submodule_search_locations=[str(folder)])
+    plugin = importlib.util.module_from_spec(spec)
+    sys.modules["charm_weather"] = plugin
+    spec.loader.exec_module(plugin)
+    tools = {}
+
+    class Context:
+        def register_tool(self, **tool):
+            tools[tool["name"]] = tool
+
+    plugin.register(Context())
+    check("the plugin registers one tool, weather", list(tools) == ["weather"])
+
+    places = [
+        {"name": "Portland", "admin1": "Oregon", "country": "United States", "country_code": "US", "latitude": 45.5, "longitude": -122.6},
+        {"name": "Portland", "admin1": "Maine", "country": "United States", "country_code": "US", "latitude": 43.6, "longitude": -70.2},
+    ]
+    hours = [f"2026-12-15T{h:02d}:00" for h in range(24)] + [f"2026-12-16T{h:02d}:00" for h in range(24)]
+    asked = []
+
+    def fetch(url, params):
+        asked.append((url, params))
+        if "geocoding" in url:
+            return {"results": places if params["name"] == "Portland" else []}
+        return {
+            "current": {"time": "2026-12-15T09:15", "temperature_2m": 58.3, "apparent_temperature": 57.5, "weather_code": 51, "wind_speed_10m": 6.6},
+            "hourly": {"time": hours, "temperature_2m": [50.0] * 48, "weather_code": [3] * 48, "precipitation_probability": [None] * 48},
+            "daily": {"time": ["2026-12-15", "2026-12-16"], "temperature_2m_max": [58.8, 42.2], "temperature_2m_min": [32.3, 31.0],
+                      "weather_code": [53, 73], "precipitation_probability_max": [65, 1]},
+        }
+
+    run = lambda **args: json.loads(tools["weather"]["handler"](args, fetch=fetch, task_id="t"))
+    report = run(place="Portland, ME")
+    check("a state picks between places of one name",
+          report["place"] == "Portland, Maine, United States" and asked[-1][1]["latitude"] == 43.6)
+    check("now is in whole degrees, with a condition the watch can draw",
+          report["now"]["temp"] == "58°" and report["now"]["condition"] == "rain" and report["now"]["sky"] == "light drizzle")
+    check("today and the days after are told apart",
+          report["today"]["high"] == "59°" and [d["date"] for d in report["next_days"]] == ["2026-12-16"])
+    check("the hours start from now", report["next_hours"][0].startswith("10:00 50° overcast, rain 0%") and len(report["next_hours"]) == 12)
+    before = len(asked)
+    run(place="Portland, ME")
+    check("asked again soon, it answers from what it has", len(asked) == before)
+    check("a place that is not where it was said to be is an error", "error" in run(place="Portland, France"))
+    check("no place is an error", "error" in run(place=" , "))
+
+    def down(_url, _params):
+        raise OSError("down")
+
+    failed = json.loads(tools["weather"]["handler"]({"place": "Oslo"}, fetch=down))
+    check("when the service is down it says not to guess", "do not guess" in failed["error"])
 
 
 def silence() -> None:
@@ -959,6 +1021,7 @@ def main() -> int:
     questions()
     context()
     responses()
+    weather_tool()
     silence()
     moments()
     standing()
