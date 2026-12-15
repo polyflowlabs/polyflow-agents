@@ -20,6 +20,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from . import protocol, store, triage
 from .gate import Gate, Proposal
 from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
+from .context import Context
 from .models import Models, split_id
 from .voices import SAMPLE, STREAM_RATE, Voices
 
@@ -48,6 +49,11 @@ RESPONSE_FORMAT = (
     'having happened, complete enough to act on without this conversation", "days": 7}, and say '
     'in "short" that you will let them know. When they ask you to stop watching something, '
     'add "unwatch" with a few words naming it.'
+)
+# What every later turn in a session carries instead (context.py).
+RESPONSE_REMINDER = (
+    '(Reply in the same form as before: one JSON object with "short" and "full", and "widget", '
+    '"watch" or "unwatch" only where they apply.)'
 )
 WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
 
@@ -220,12 +226,15 @@ class Bridge:
         facts: Callable[[], Awaitable[str]] = _sweep_facts,
         voices: Optional[Voices] = None,
         models: Optional[List[Dict[str, Any]]] = None,
+        context: Optional[Context] = None,
     ) -> None:
         self.hermes = hermes
         # The models a device may move its conversation between (§4.3);
         # `models` is the list to offer in place of what the host reports.
         self.models = Models(hermes, models)
         hermes.session_model = self._session_model
+        # What each conversation's session has been told, and when it last spoke.
+        self.context = context or Context()
         # The voices a device may choose between; None is Hermes's voice only.
         self.voices = voices
         self.gate = gate
@@ -654,10 +663,24 @@ class Bridge:
 
         await self._await_reply(
             device,
-            lambda listener: self.hermes.run_turn(
-                self._conversation(device), f"{RESPONSE_FORMAT}\n\nUser request:\n{prompt}", images, listener
-            ),
+            lambda listener: self._ask(self._conversation(device), prompt, images, listener),
         )
+
+    async def _ask(self, conversation: str, prompt: str, images: List[bytes], listener: TurnListener) -> str:
+        """One turn, with the instructions in full only if its session has not
+        had them, in a new session if the last turn was hours ago."""
+        if self.context.stale(conversation):
+            await self.hermes.start_over(conversation)
+
+        # Opened first: the host may have lost the session, and a new one has
+        # been told nothing.
+        session = await self.hermes.open_session(conversation)
+        instruct = not self.context.instructed(conversation, session)
+        form = RESPONSE_FORMAT if instruct else RESPONSE_REMINDER
+        reply = await self.hermes.run_turn(conversation, f"{form}\n\nUser request:\n{prompt}", images, listener)
+        self.context.replied(conversation, session, instructed=instruct)
+
+        return reply
 
     def _keep_watches(self, response: Dict[str, Any]) -> None:
         """Start or end the watches a reply asked for (store.py, "Watches")."""
@@ -703,6 +726,7 @@ class Bridge:
             self._keep_watches(response)
         else:
             logger.warning("[charm] agent did not return a valid short and full response")
+            self.context.misread(self._conversation(device))
             short = "I couldn't prepare a short answer. Tap Show more for the response."
             full = reply
 
@@ -1065,6 +1089,7 @@ def get_bridge() -> Bridge:
     global _bridge
 
     if _bridge is None:
+        from .context import from_config as context_from_config
         from .hermes import from_config
         from .voices import from_config as voices_from_config
 
@@ -1078,6 +1103,7 @@ def get_bridge() -> Bridge:
             require_token=not config.get("insecure_dev", False),
             voices=voices_from_config(config),
             models=config.get("models") if isinstance(config.get("models"), list) else None,
+            context=context_from_config(config),
         )
 
     return _bridge

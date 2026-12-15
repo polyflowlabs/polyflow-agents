@@ -99,6 +99,14 @@ class HermesPort:
     async def respond_clarify(self, request_id: str, answer: str) -> None:
         raise NotImplementedError
 
+    async def open_session(self, conversation: str) -> str:
+        """Make sure `conversation` has a session, and return its lasting id."""
+        return conversation
+
+    async def start_over(self, conversation: str) -> None:
+        """Leave the conversation's session behind: the next turn opens a new one."""
+        return None
+
     # Set by the bridge: the (model, provider) a conversation was moved to, if
     # any. A host that opens a conversation's session afresh puts it back.
     session_model: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None
@@ -395,6 +403,25 @@ class HermesClient(HermesPort):
 
     def stored_session(self, conversation: str) -> Optional[str]:
         return self._stored.get(conversation)
+
+    async def open_session(self, conversation: str) -> str:
+        runtime = await self._runtime_for(conversation)
+
+        return self._stored.get(conversation) or runtime
+
+    async def start_over(self, conversation: str) -> None:
+        stored = self._stored.pop(conversation, None)
+        runtime = self._runtime.pop(stored, None) if stored else None
+
+        if stored:
+            logger.info("[charm] %s leaves session %s behind", conversation, stored)
+
+        if runtime:
+            # Only lets the host free it; the session stays in its history.
+            try:
+                await self._rpc("session.close", {"session_id": runtime}, timeout=10)
+            except (HermesError, asyncio.TimeoutError, ConnectionError):
+                logger.info("[charm] could not close session %s", stored, exc_info=True)
 
     async def run_turn(self, conversation: str, text: str, images: List[bytes], listener: TurnListener) -> str:
         runtime = await self._runtime_for(conversation)

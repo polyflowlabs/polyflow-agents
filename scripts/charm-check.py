@@ -575,6 +575,16 @@ def client() -> None:
         resumed_rpc, resumed_prompt = list(seen["rpc"]), dict(seen.get("prompt", {}))
         await restarted.close()
 
+        # Left behind: closed on the host, and the next turn creates another.
+        restarted = hermes.HermesClient(config, sessions={"charm:sim": "st-1"}, remember=remembered.__setitem__)
+        await restarted.open_session("charm:sim")
+        seen["rpc"].clear()
+        await restarted.start_over("charm:sim")
+        await restarted.open_session("charm:sim")
+        over_rpc = list(seen["rpc"])
+        check("starting over closes the old session and creates a new one", over_rpc == ["session.close", "session.create"])
+        await restarted.close()
+
         # A saved session the host no longer has: start a new one, and save it.
         restarted = hermes.HermesClient(config, sessions={"charm:sim": "gone"}, remember=remembered.__setitem__)
         seen["rpc"].clear()
@@ -607,6 +617,72 @@ def client() -> None:
     check("the resumed turn runs in the runtime id resume returned", resumed_prompt.get("session_id") == "rt-2")
     check("a saved session the host lost falls back to a new one", fallback_rpc[:3] == ["session.resume", "session.create", "prompt.submit"])
     check("the new session is saved for next time", remembered == {"charm:sim": "st-1"})
+
+
+def context() -> None:
+    """Instructions once per session, and a new session after hours of silence."""
+    import asyncio
+
+    from polyflow_agents_push_plugin.charm import bridge as bridge_mod, context as context_mod, gate as gate_mod, hermes, store
+
+    store.context_path().unlink(missing_ok=True)
+    now = [1_000_000.0]
+
+    class Host(hermes.FakeHermes):
+        def __init__(self):
+            super().__init__(delay=0)
+            self.session, self.prompts, self.answer = 1, [], '{"short": "Yes.", "full": "Yes."}'
+
+        async def open_session(self, conversation):
+            return f"s{self.session}"
+
+        async def start_over(self, conversation):
+            self.session += 1
+
+        async def run_turn(self, conversation, text, images, listener):
+            self.prompts.append(text)
+            return self.answer
+
+    class Transport:
+        async def send_text(self, text):
+            pass
+
+        async def send_bytes(self, data):
+            pass
+
+    host = Host()
+
+    def build():
+        return bridge_mod.Bridge(host, gate_mod.Gate({}), require_token=False, context=context_mod.Context(clock=lambda: now[0]))
+
+    async def turn(bridge):
+        device = bridge_mod.Device("sim", Transport())
+        await bridge._run_turn(device, "hello")
+        await device.speech
+        return host.prompts[-1].startswith(bridge_mod.RESPONSE_FORMAT)
+
+    async def scenario():
+        bridge = build()
+        first = await turn(bridge)
+        check("a session from before records were kept is left behind", host.session == 2)
+        check("the first turn carries the instructions, the next a reminder", first and not await turn(bridge) and host.prompts[-1].startswith(bridge_mod.RESPONSE_REMINDER))
+        bridge = build()
+        check("a restart does not repeat them", not await turn(bridge) and host.session == 2)
+        host.answer = "Just words."
+        await turn(bridge)
+        host.answer = '{"short": "Yes.", "full": "Yes."}'
+        check("a reply in the wrong form gets them again", await turn(bridge) and not await turn(bridge))
+        again = [await turn(bridge) for _ in range(context_mod.REPEAT_EVERY)]
+        check("and so does every twentieth turn", again.count(True) == 1)
+        host.session = 7
+        check("a session the host replaced is told afresh", await turn(bridge))
+        now[0] += 3 * 3600
+        check("three hours on, it is the same session", not await turn(bridge) and host.session == 7)
+        now[0] += 5 * 3600
+        check("five hours on, a new one, with the instructions", await turn(bridge) and host.session == 8)
+
+    asyncio.run(scenario())
+    store.context_path().unlink(missing_ok=True)
 
 
 def responses() -> None:
@@ -881,6 +957,7 @@ def main() -> int:
     rules()
     wire()
     questions()
+    context()
     responses()
     silence()
     moments()
