@@ -252,12 +252,14 @@ def wire() -> None:
     check("no part is long", all(len(p) <= proto.SAY_PART_CHARS for p in parts))
     check("each part is ready before the last has played: at most twice its length", all(len(b) <= 2 * len(a) for a, b in zip(parts, parts[1:])))
     check("closing quotes stay with their sentence", proto.speech_parts('He said "go." Then he left.') == ['He said "go."', "Then he left."])
+    runs = proto.speech_parts(long, streamed=True)
+    check("a streamed voice gets long runs: fewer parts, none over the limit, the same text", len(runs) < len(parts) and all(len(p) <= proto.SAY_PART_CHARS for p in runs) and " ".join(runs) == " ".join(long.split()))
     check("one sentence is one part, and nothing is none", proto.speech_parts("Two meetings.") == ["Two meetings."] and proto.speech_parts(" ") == [])
 
     with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
         ws.send_text(json.dumps({"type": "hello", "v": 2, "device_id": "sim", "token": "t0k", "say_parts": True}))
         json.loads(ws.receive_text())
-        ws.send_text(json.dumps({"type": "voice.set", "voice": "am_puck"}))
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "am_fenrir"}))
         first, _ = recv_until(ws, "say.start")
         first_end, _ = recv_until(ws, "say.end")
         second, _ = recv_until(ws, "say.start")
@@ -272,8 +274,8 @@ def wire() -> None:
             end, _ = recv_until(ws, "say.end")
             starts.append(start)
             ends.append(end)
-        check("a streamed voice is sent as it is made: several clips for each sentence", len(starts) == 6 and [s["part"] for s in starts] == list(range(6)))
-        check("as plain sound, and only the last clip says it is the last", all(s["mime"] == "audio/wav" for s in starts) and [e.get("more") for e in ends] == [True] * 5 + [False])
+        check("a streamed voice is sent as it is made: several clips, the sample in one run", len(starts) == 3 and [s["part"] for s in starts] == [0, 1, 2])
+        check("as plain sound, and only the last clip says it is the last", all(s["mime"] == "audio/wav" for s in starts) and [e.get("more") for e in ends] == [True, True, False])
         ws.send_text(json.dumps({"type": "voice.set", "voice": ""}))
         recv_until(ws, "voice")
 

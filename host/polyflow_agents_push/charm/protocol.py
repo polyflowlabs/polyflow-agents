@@ -106,8 +106,12 @@ SAY_PART_CHARS = 220
 _SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*\s+")
 
 
-def speech_parts(text: str) -> List[str]:
-    """`text` as the clips it is spoken in. Joined with spaces they are `text`."""
+def speech_parts(text: str, *, streamed: bool = False) -> List[str]:
+    """`text` as the clips it is spoken in. Joined with spaces they are `text`.
+
+    A streamed voice is heard while it is still being made, so nothing is
+    gained by a short first part, and each new part costs a pause while the
+    model starts again: it gets runs of whole sentences as long as allowed."""
     flat = " ".join(text.split())
     sentences, start = [], 0
 
@@ -121,11 +125,11 @@ def speech_parts(text: str) -> List[str]:
     if len(sentences) <= 1:
         return sentences
 
-    parts = [sentences[0]]
+    parts = [] if streamed else [sentences[0]]
     run = ""
 
-    for sentence in sentences[1:]:
-        if run and len(run) + 1 + len(sentence) > min(SAY_PART_CHARS, 2 * len(parts[-1])):
+    for sentence in sentences if streamed else sentences[1:]:
+        if run and len(run) + 1 + len(sentence) > (SAY_PART_CHARS if streamed else min(SAY_PART_CHARS, 2 * len(parts[-1]))):
             parts.append(run)
             run = sentence
         else:

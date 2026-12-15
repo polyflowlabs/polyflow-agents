@@ -269,10 +269,12 @@ speech. Its voices have ids beginning `orpheus-`. Nothing waits for a whole
 sentence of it: `POST /stream?voice=<name>` (at `http://127.0.0.1:8881`, or
 `"voices": {"stream_url": …}`) answers with raw 16-bit mono sound at 24 kHz
 as it is made, with the silence before the first word and after the last
-already removed. The bridge sends that on as short WAV clips, about half a
-second each, over the same `say.start` / `say.end {more}` frames as speech in
+already removed. The bridge sends that on as short WAV clips, the first
+about half a second and the rest as they arrive, over the same `say.start` / `say.end {more}` frames as speech in
 parts, so the device plays them end to end and needs to know nothing new. It
-is used only for a device that said `say_parts`. If the stream breaks off
+is used only for a device that said `say_parts`. The text goes to it in
+long runs of whole sentences, not first sentence first, since each new run
+costs a pause while the model starts again. If the stream breaks off
 mid-sentence the bridge closes the speech with a moment of silence marked as
 the last part, and does not say the sentence again in another voice.
 

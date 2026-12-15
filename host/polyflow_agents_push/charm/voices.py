@@ -10,6 +10,8 @@ A second service may sit beside it: Orpheus, a larger model that sounds more
 natural and runs only a little faster than speech. Its sound is not waited
 for. `POST /stream?voice=<id>` answers with raw 16-bit sound as it is made,
 and the bridge passes that on in short parts (`Voices.stream`).
+
+The watch lists at most eight voices (CHARM_VOICES in its core).
 """
 
 from __future__ import annotations
@@ -34,11 +36,10 @@ DEFAULT_STREAM_URL = "http://127.0.0.1:8881"
 STREAMED = "orpheus-"
 STREAM_RATE = 24000
 # The first part is this much sound, so the watch is a little ahead of the
-# model from the start; later parts are whatever has arrived since.
+# model from the start. After it, sound is passed on as it arrives, in parts
+# no shorter than the second figure.
 STREAM_FIRST_SECONDS = 0.45
-STREAM_PART_SECONDS = 0.5
-# Kept back from each part, so that the last one is known to be the last.
-STREAM_KEEP_SECONDS = 0.1
+STREAM_PART_SECONDS = 0.1
 
 # What the watch lists, in this order: the service has some fifty voices, and
 # a settings screen on a wrist has room for a few. (id on the service, name.)
@@ -46,7 +47,6 @@ CURATED: Tuple[Tuple[str, str], ...] = (
     ("orpheus-leo", "Leo"),
     ("am_michael", "Michael"),
     ("am_fenrir", "Fenrir"),
-    ("am_puck", "Puck"),
     ("bm_george", "George"),
     ("bm_fable", "Fable"),
     ("af_heart", "Heart"),
@@ -146,9 +146,9 @@ class Voices:
         )
         response = await asyncio.to_thread(urllib.request.urlopen, request, None, 30.0)
         per_second = STREAM_RATE * 2
-        keep = int(STREAM_KEEP_SECONDS * per_second)
-        want = int(STREAM_FIRST_SECONDS * per_second) + keep
+        want = int(STREAM_FIRST_SECONDS * per_second)
         held = b""
+        any_sound = False
 
         try:
             while True:
@@ -157,16 +157,20 @@ class Voices:
                     break
                 held += data
                 if len(held) >= want:
-                    cut = (len(held) - keep) & ~1
+                    cut = len(held) & ~1
                     yield held[:cut], False
                     held = held[cut:]
-                    want = int(STREAM_PART_SECONDS * per_second) + keep
+                    want = int(STREAM_PART_SECONDS * per_second)
+                    any_sound = True
         finally:
             # Also how the service learns that nobody is listening any more.
             response.close()
 
-        if held:
-            yield held[: len(held) & ~1], True
+        # The end is only known once the model stops, some time after its last
+        # word. Nothing is held back to wait for that: what is left goes out,
+        # padded to a moment of silence, as the part that says it is the last.
+        if held or any_sound:
+            yield held[: len(held) & ~1] + bytes(int(0.02 * per_second)), True
 
 
 class FakeVoices(Voices):

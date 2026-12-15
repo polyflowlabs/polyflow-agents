@@ -840,7 +840,9 @@ class Bridge:
         of the rest is ready before the one before it has finished playing.
         A streamed voice is sent in shorter parts still, as its sound is made."""
         text = text[:1200]
-        parts = protocol.speech_parts(text) if device.say_parts else [text]
+        voice = self.voices.chosen(device.id) if self.voices else ""
+        streamed = bool(voice) and self.voices.streams(voice)
+        parts = protocol.speech_parts(text, streamed=streamed) if device.say_parts else [text]
         started = time.monotonic()
         sent = 0
         more = False
