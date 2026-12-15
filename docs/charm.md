@@ -300,6 +300,20 @@ opened afresh starts on the profile's model, so the bridge puts the choice
 back each time it resumes or creates the device's session. These are
 optional fields and frames: an older device ignores them.
 
+### 4.4 Keeping the conversation small
+
+Everything in a session is sent to the model again with every later turn, so
+the bridge (`charm/context.py`) keeps two things out of it:
+
+- **Repeated instructions.** How to reply (the JSON object, widgets, watches)
+  is given in full on a session's first turn, and as a one-line reminder
+  after that. It is given in full again after a reply that was not in that
+  form, and every 20 turns, since Hermes compresses a long session.
+- **Old conversations.** After four hours without a turn (`config.json`
+  `"fresh_after_hours"`; 0 for never) the next one starts a new session. The
+  old one stays in Hermes's history, and what Hermes keeps in its memory
+  carries over. The device's model choice is put back (§4.3).
+
 ### 4.1 A voice turn, end to end
 
 1. Long-press. The device sends `ptt.start` and streams 16 kHz mono PCM while
