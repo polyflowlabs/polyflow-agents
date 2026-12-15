@@ -297,6 +297,24 @@ def wire() -> None:
         check("and a sample is spoken, outside any turn", "say.start" in seen and ("bytes", 0x03) in seen and "turn" not in seen)
         check("the choice is kept with the device", store.load_config()["devices"]["sim"].get("voice") == "am_michael")
         check("and its token is untouched", store.load_config()["devices"]["sim"].get("token") == "t0k")
+        # And its model, from the ones the host offers (§4.3).
+        offered = welcome.get("models") or []
+        check("welcome lists the models on offer, none chosen yet", [m["name"] for m in offered] == ["small-1", "large-1", "pricey-1"] and welcome.get("model") == "")
+        large = offered[1]["id"]
+        ws.send_text(json.dumps({"type": "model.set", "model": large}))
+        moved, _ = recv_until(ws, "model")
+        check("choosing a model is confirmed", moved["model"] == large and "error" not in moved)
+        check("the choice is kept with the device", store.load_config()["devices"]["sim"].get("model") == large)
+        ws.send_text(json.dumps({"type": "model.set", "model": offered[2]["id"]}))
+        kept, _ = recv_until(ws, "model")
+        check("a model the host will not switch to is refused with why, and the choice stands", kept["model"] == large and "confirming" in kept.get("error", ""))
+        ws.send_text(json.dumps({"type": "model.set", "model": "nobody --provider none"}))
+        kept, _ = recv_until(ws, "model")
+        check("so is one that was never offered", kept["model"] == large and kept.get("error"))
+        ws.send_text(json.dumps({"type": "model.set", "model": ""}))
+        back, _ = recv_until(ws, "model")
+        check("the host's own model can be chosen again", back["model"] == "" and "model" not in store.load_config()["devices"]["sim"])
+
         ws.send_text(json.dumps({"type": "voice.set", "voice": "nobody"}))
         refused, _ = recv_until(ws, "error")
         still, _ = recv_until(ws, "voice")
