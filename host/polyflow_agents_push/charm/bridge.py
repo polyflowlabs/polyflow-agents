@@ -9,17 +9,18 @@ dev server, and in the checks.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
 
 from . import protocol, store, triage
 from .gate import Gate, Proposal
 from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
-from .voices import SAMPLE, Voices
+from .voices import SAMPLE, STREAM_RATE, Voices
 
 logger = logging.getLogger(__name__)
 
@@ -805,47 +806,81 @@ class Bridge:
             self._stop_speech(device)
             device.speech = asyncio.create_task(self._speak(device, SAMPLE, ends_turn=False))
 
-    async def _synthesize(self, device: Device, text: str) -> Optional[Tuple[str, bytes]]:
-        """Speech in the device's chosen voice, or failing that in Hermes's."""
+    async def _clips(self, device: Device, text: str) -> AsyncIterator[Tuple[str, bytes, bool]]:
+        """The speech for one run of text as (mime, audio, whether it is the
+        last): in the device's chosen voice, or failing that in Hermes's. A
+        streamed voice comes as many short clips, any other as one."""
         voice = self.voices.chosen(device.id) if self.voices else ""
+        started = False
 
         if voice:
             try:
-                spoken = await self.voices.speak(text, voice)
-                if spoken:
-                    return spoken
+                if device.say_parts and self.voices.streams(voice):
+                    # Closed here and now if the speech is cut off, not whenever
+                    # the generator happens to be collected.
+                    async with contextlib.aclosing(self.voices.stream(text, voice)) as stream:
+                        async for sound, last in stream:
+                            started = True
+                            yield "audio/wav", pcm_to_wav(sound, STREAM_RATE), last
+                    if started:
+                        return
+                else:
+                    spoken = await self.voices.speak(text, voice)
+                    if spoken:
+                        yield spoken[0], spoken[1], True
+                        return
             except Exception:
                 logger.warning("[charm] voice %s failed; using the host's", voice, exc_info=True)
+                if started:
+                    return  # half a sentence was heard: do not say it again
 
-        return await self.hermes.speak(text)
+        spoken = await self.hermes.speak(text)
+        if spoken:
+            yield spoken[0], spoken[1], True
 
     async def _speak(self, device: Device, text: str, *, ends_turn: bool = True) -> None:
         """Say it. To a device that takes speech in parts, sentence by
         sentence: the first is heard as soon as it is synthesized, and each
-        of the rest is ready before the one before it has finished playing."""
+        of the rest is ready before the one before it has finished playing.
+        A streamed voice is sent in shorter parts still, as its sound is made."""
         text = text[:1200]
-        parts = protocol.speech_parts(text) if device.say_parts else [text]
+        voice = self.voices.chosen(device.id) if self.voices else ""
+        streamed = bool(voice) and self.voices.streams(voice)
+        parts = protocol.speech_parts(text, streamed=streamed) if device.say_parts else [text]
         started = time.monotonic()
         sent = 0
+        more = False
 
         for index, part in enumerate(parts):
+            heard = False
+
             try:
-                spoken = await self._synthesize(device, part)
+                async with contextlib.aclosing(self._clips(device, part)) as clips:
+                    async for mime, audio, last in clips:
+                        if sent == 0:
+                            logger.info("[charm] %s: first speech after %.1fs (%d parts)", device.id, time.monotonic() - started, len(parts))
+                        await device.send("say.start", mime=mime, bytes=len(audio), part=sent)
+                        for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
+                            await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
+                        more = not last or index < len(parts) - 1
+                        await device.send("say.end", more=more)
+                        sent += 1
+                        heard = True
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 logger.warning("[charm] speech failed; caption only", exc_info=True)
-                spoken = None
+                heard = False
 
-            if not spoken:
+            if not heard:
                 break
 
-            mime, audio = spoken
-            if sent == 0:
-                logger.info("[charm] %s: first speech after %.1fs (%d parts)", device.id, time.monotonic() - started, len(parts))
-            await device.send("say.start", mime=mime, bytes=len(audio), part=index)
-            for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
-                await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
-            await device.send("say.end", more=index < len(parts) - 1)
-            sent += 1
+        if more:
+            # It broke off with the device still waiting: a moment of silence, marked as the last.
+            silence = pcm_to_wav(bytes(640))
+            await device.send("say.start", mime="audio/wav", bytes=len(silence), part=sent)
+            await device.send_stream(protocol.BIN_SAY_AUDIO, silence)
+            await device.send("say.end", more=False)
 
         if ends_turn:
             # Also the end of the speech, for a device still waiting on a part.
