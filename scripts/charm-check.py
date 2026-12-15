@@ -264,6 +264,16 @@ def wire() -> None:
         second_end, _ = recv_until(ws, "say.end")
         check("a device that takes parts gets one clip a sentence", first["part"] == 0 and second["part"] == 1)
         check("and is told which is the last", first_end.get("more") is True and second_end.get("more") is False)
+        # A streamed voice: its sound comes as several short clips a sentence.
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "orpheus-leo"}))
+        starts, ends = [], []
+        while not ends or ends[-1].get("more"):
+            start, _ = recv_until(ws, "say.start")
+            end, _ = recv_until(ws, "say.end")
+            starts.append(start)
+            ends.append(end)
+        check("a streamed voice is sent as it is made: several clips for each sentence", len(starts) == 6 and [s["part"] for s in starts] == list(range(6)))
+        check("as plain sound, and only the last clip says it is the last", all(s["mime"] == "audio/wav" for s in starts) and [e.get("more") for e in ends] == [True] * 5 + [False])
         ws.send_text(json.dumps({"type": "voice.set", "voice": ""}))
         recv_until(ws, "voice")
 

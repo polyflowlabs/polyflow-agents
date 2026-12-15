@@ -263,6 +263,19 @@ device that has not chosen, a host without the service, and any failure of it
 all fall back to Hermes's voice. The additions are optional fields and
 frames, so the protocol version is unchanged: an older device ignores them.
 
+A second service may be offered beside it for voices that sound more natural
+and cost more to make: Orpheus, whose model runs only a little faster than
+speech. Its voices have ids beginning `orpheus-`. Nothing waits for a whole
+sentence of it: `POST /stream?voice=<name>` (at `http://127.0.0.1:8881`, or
+`"voices": {"stream_url": …}`) answers with raw 16-bit mono sound at 24 kHz
+as it is made, with the silence before the first word and after the last
+already removed. The bridge sends that on as short WAV clips, about half a
+second each, over the same `say.start` / `say.end {more}` frames as speech in
+parts, so the device plays them end to end and needs to know nothing new. It
+is used only for a device that said `say_parts`. If the stream breaks off
+mid-sentence the bridge closes the speech with a moment of silence marked as
+the last part, and does not say the sentence again in another voice.
+
 ### 4.1 A voice turn, end to end
 
 1. Long-press. The device sends `ptt.start` and streams 16 kHz mono PCM while
