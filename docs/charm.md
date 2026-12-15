@@ -245,7 +245,7 @@ caption and speech behavior. Update the bridge before updating a device.
 | `turn {state: listening\|thinking\|speaking\|done\|error, text?, full_text?, widget?}` | Drives the avatar and caption; `full_text` contains the expanded reply. `widget` is drawn in place of the caption: `{kind: weather, temp, condition, high?, low?, place?}` with `condition` one of clear, cloudy, rain, snow, storm, fog, or `{kind: stat, value, label?}`. A device that does not know a widget ignores it |
 | `say.start {mime, bytes, part}`, binary chunks, `say.end {more}` | TTS of the reply. MP3, which `esp_audio_codec` decodes. To a device that said `say_parts`, a reply is sent sentence by sentence: the first sentence is one clip, so it is heard as soon as it is synthesized, and the rest follow in runs of whole sentences. `part` counts from 0; a clip with `part` 0 (or none) cuts off whatever is playing, a later one plays after it. `more: true` on `say.end` says another part is coming; `turn {state: done}` ends the speech whatever the last `more` said |
 | `card {id, urgency, title, body, actions[], expires_at, source}` | A proactive item or an approval (§5) |
-| `welcome {v, device_id, server_time, accent, voices[], voice}` | The answer to `hello`. `voices` is what the wearer may choose between, each `{id, name}`, empty when the host has no speech service of its own; `voice` is this device's choice, `""` for the host's own |
+| `welcome {v, device_id, server_time, accent, voices[], voice, models[], model}` | The answer to `hello`. `voices` is what the wearer may choose between, each `{id, name}`, empty when the host has no speech service of its own; `voice` is this device's choice, `""` for the host's own. `models` and `model` are the same for the model that answers (§4.3) |
 | `voice {voice}` | The choice as it now stands, after a `voice.set`: the new one, or the old one if that voice is not on offer |
 | `card.revoke {id}` | Resolved elsewhere (for example on the phone) or expired. Mirrors the data-only `resolved` push the app already gets |
 
@@ -277,6 +277,28 @@ long runs of whole sentences, not first sentence first, since each new run
 costs a pause while the model starts again. If the stream breaks off
 mid-sentence the bridge closes the speech with a moment of silence marked as
 the last part, and does not say the sentence again in another voice.
+
+### 4.3 Models
+
+A device talks in one Hermes session of its own (`charm:<device id>`), and
+that session can be moved to another model the way a chat in the app can:
+`config.set` with `key: "model"`, the argument `/model` takes as its value
+(`<model> --provider <slug>`), and the session's id, without which the call
+would rewrite the profile's default. The bridge (`charm/models.py`) offers up
+to eight in `welcome`, each `{id, name}`: `config.json`'s `"models"` when it
+has one (`[{"model": …, "provider": …, "name": …}]`), and otherwise the
+models of the provider the profile is on. `id` is that `/model` argument, and
+`name` the last part of the model's name, cut to fit.
+
+| Frame | Direction | Meaning |
+|---|---|---|
+| `model.set {model}` | device → bridge | Move this device's conversation to the model with this `id`; `""` goes back to the host's own |
+| `model {model, error?}` | bridge → device | The model the conversation is on now. With `error` (a few words to show), the host would not switch, for example because the model needs confirming, and `model` is the one it was on before |
+
+The choice is per device, kept beside its token in `config.json`. A session
+opened afresh starts on the profile's model, so the bridge puts the choice
+back each time it resumes or creates the device's session. These are
+optional fields and frames: an older device ignores them.
 
 ### 4.1 A voice turn, end to end
 

@@ -99,6 +99,21 @@ class HermesPort:
     async def respond_clarify(self, request_id: str, answer: str) -> None:
         raise NotImplementedError
 
+    # Set by the bridge: the (model, provider) a conversation was moved to, if
+    # any. A host that opens a conversation's session afresh puts it back.
+    session_model: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None
+
+    async def models(self) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
+        """The models a conversation can be moved between, each `{"model",
+        "provider"}`, and the one the host uses by itself. Nothing to choose
+        between is `([], {})`."""
+        return [], {}
+
+    async def set_model(self, conversation: str, model: str, provider: str) -> str:
+        """Move `conversation` to a model. Returns "" when done, or a few
+        words on why the host would not."""
+        raise NotImplementedError
+
     async def close(self) -> None:
         return None
 
@@ -338,7 +353,45 @@ class HermesClient(HermesPort):
 
         self._runtime[stored] = runtime
 
+        # Opened afresh, it is on the profile's model again: put back the one
+        # this conversation was moved to.
+        wanted = self.session_model(conversation) if self.session_model else None
+
+        if wanted:
+            try:
+                await self._set_model(runtime, *wanted)
+            except Exception:
+                logger.warning("[charm] could not put %s back on %s", conversation, wanted[0], exc_info=True)
+
         return runtime
+
+    async def models(self) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
+        await self._login_if_needed()
+        options = await self._request("GET", "/api/model/options", timeout=10) or {}
+        current = next((p for p in options.get("providers") or [] if p.get("is_current")), None)
+
+        if not current:
+            return [], {}
+
+        slug = str(current.get("slug") or "")
+        own = {"model": str(options.get("model") or ""), "provider": slug}
+
+        return [{"model": str(m), "provider": slug} for m in current.get("models") or []], own
+
+    async def _set_model(self, runtime: str, model: str, provider: str) -> str:
+        # The same call the app makes for a chat (its `setSessionModel`): the
+        # value is the argument `/model` takes, and the session id keeps it
+        # from rewriting the profile's default.
+        value = f"{model} --provider {provider}" if provider else model
+        result = await self._rpc("config.set", {"key": "model", "value": value, "session_id": runtime}) or {}
+
+        if result.get("confirm_required"):
+            return str(result.get("confirm_message") or "That model needs confirming first")
+
+        return ""
+
+    async def set_model(self, conversation: str, model: str, provider: str) -> str:
+        return await self._set_model(await self._runtime_for(conversation), model, provider)
 
     def stored_session(self, conversation: str) -> Optional[str]:
         return self._stored.get(conversation)
@@ -457,6 +510,7 @@ class FakeHermes(HermesPort):
     def __init__(self, transcript: str = "What's on my calendar today?", *, delay: float = 0.4) -> None:
         self.transcript = transcript
         self.delay = delay
+        self.model_sets: List[Tuple[str, str, str]] = []
         self.approvals: Dict[str, asyncio.Future] = {}
         self.clarifies: Dict[str, asyncio.Future] = {}
         self.turns: List[Dict[str, Any]] = []
@@ -529,6 +583,19 @@ class FakeHermes(HermesPort):
         await listener("status", {"kind": "thinking", "text": "Checking your calendar"})
 
         return f"You said: {text.rstrip('.?!')}. You have two meetings today; the first is at 10:30."
+
+    async def models(self) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
+        listed = [{"model": "vendor/small-1", "provider": "fake"}, {"model": "vendor/large-1", "provider": "fake"}, {"model": "pricey-1", "provider": "fake"}]
+
+        return listed, listed[0]
+
+    async def set_model(self, conversation: str, model: str, provider: str) -> str:
+        if model.startswith("pricey"):
+            return "That model needs confirming first"
+
+        self.model_sets.append((conversation, model, provider))
+
+        return ""
 
     async def respond_approval(self, request_id: str, choice: str, session_id: Optional[str] = None) -> bool:
         future = self.approvals.pop(request_id, None)
