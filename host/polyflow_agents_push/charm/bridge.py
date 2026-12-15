@@ -9,6 +9,7 @@ dev server, and in the checks.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
@@ -815,9 +816,12 @@ class Bridge:
         if voice:
             try:
                 if device.say_parts and self.voices.streams(voice):
-                    async for sound, last in self.voices.stream(text, voice):
-                        started = True
-                        yield "audio/wav", pcm_to_wav(sound, STREAM_RATE), last
+                    # Closed here and now if the speech is cut off, not whenever
+                    # the generator happens to be collected.
+                    async with contextlib.aclosing(self.voices.stream(text, voice)) as stream:
+                        async for sound, last in stream:
+                            started = True
+                            yield "audio/wav", pcm_to_wav(sound, STREAM_RATE), last
                     if started:
                         return
                 else:
@@ -851,16 +855,17 @@ class Bridge:
             heard = False
 
             try:
-                async for mime, audio, last in self._clips(device, part):
-                    if sent == 0:
-                        logger.info("[charm] %s: first speech after %.1fs (%d parts)", device.id, time.monotonic() - started, len(parts))
-                    await device.send("say.start", mime=mime, bytes=len(audio), part=sent)
-                    for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
-                        await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
-                    more = not last or index < len(parts) - 1
-                    await device.send("say.end", more=more)
-                    sent += 1
-                    heard = True
+                async with contextlib.aclosing(self._clips(device, part)) as clips:
+                    async for mime, audio, last in clips:
+                        if sent == 0:
+                            logger.info("[charm] %s: first speech after %.1fs (%d parts)", device.id, time.monotonic() - started, len(parts))
+                        await device.send("say.start", mime=mime, bytes=len(audio), part=sent)
+                        for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
+                            await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
+                        more = not last or index < len(parts) - 1
+                        await device.send("say.end", more=more)
+                        sent += 1
+                        heard = True
             except asyncio.CancelledError:
                 raise
             except Exception:

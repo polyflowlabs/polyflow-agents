@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -55,6 +57,44 @@ CURATED: Tuple[Tuple[str, str], ...] = (
 )
 
 SAMPLE = "Hi. This is how I sound."
+
+
+def _hang_up(response: Any) -> None:
+    """End a streamed answer at once, from any thread. Shutting the socket
+    wakes a read that is waiting on it in another thread; a plain close would
+    wait for that read instead, and here that would stop the whole bridge."""
+    try:
+        response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+    threading.Thread(target=response.close, daemon=True).start()
+
+
+class _Stream:
+    """One request to the streamed service, which can be given up at any
+    moment: before it has answered, mid-answer, or after."""
+
+    def __init__(self, request: urllib.request.Request) -> None:
+        self._request = request
+        self._response: Any = None
+        self._gone = False
+        self._lock = threading.Lock()
+
+    def open(self) -> Any:
+        response = urllib.request.urlopen(self._request, None, 30.0)
+
+        with self._lock:
+            self._response = response
+            if self._gone:
+                _hang_up(response)
+
+        return response
+
+    def hang_up(self) -> None:
+        with self._lock:
+            self._gone = True
+            if self._response is not None:
+                _hang_up(self._response)
 
 
 class Voices:
@@ -144,13 +184,15 @@ class Voices:
             data=text.encode("utf-8"),
             method="POST",
         )
-        response = await asyncio.to_thread(urllib.request.urlopen, request, None, 30.0)
+        call = _Stream(request)
         per_second = STREAM_RATE * 2
         want = int(STREAM_FIRST_SECONDS * per_second)
         held = b""
         any_sound = False
 
         try:
+            response = await asyncio.to_thread(call.open)
+
             while True:
                 data = await asyncio.to_thread(response.read1, 16384)
                 if not data:
@@ -163,8 +205,10 @@ class Voices:
                     want = int(STREAM_PART_SECONDS * per_second)
                     any_sound = True
         finally:
-            # Also how the service learns that nobody is listening any more.
-            response.close()
+            # However this ends (the speech was cut off mid-word, say), the
+            # service must learn that nobody is listening: it speaks for one
+            # listener at a time, and an answer left open holds up the next.
+            call.hang_up()
 
         # The end is only known once the model stops, some time after its last
         # word. Nothing is held back to wait for that: what is left goes out,
