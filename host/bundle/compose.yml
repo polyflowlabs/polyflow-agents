@@ -1,0 +1,119 @@
+# The private half of the host: a local model, an embedding model, the
+# knowledge store, and the mail and calendar sync. Start it with
+# `./polyflow-host up`, which picks the files and the model size.
+#
+# Two networks carry the privacy rule, so it does not rest on configuration:
+#
+#   private   has no route out of this machine. The models and the store are
+#             on it and on nothing else: what they hold cannot be sent anywhere.
+#   egress    reaches the internet. Only the sync (to read Google) and the
+#             one-off model download are on it.
+#
+# The Google token lives in the `sync-state` volume, which the sync container
+# alone mounts.
+name: polyflow-host
+
+services:
+  # Downloads the model files once, checks them, and says which to load.
+  models:
+    build: ./models
+    environment:
+      POLYFLOW_MODEL: ${POLYFLOW_MODEL:-auto}
+    volumes:
+      - models:/models
+    networks: [egress]
+    restart: "no"
+
+  model:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    depends_on:
+      models: { condition: service_completed_successfully }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - exec /app/llama-server -m /models/chat.gguf -a "$$(cat /models/chat.name)" -c "$$(cat /models/chat.ctx)" -np 1 -ngl ${POLYFLOW_GPU_LAYERS:-0} --host 0.0.0.0 --port 8080
+    volumes:
+      - models:/models:ro
+    networks: [private]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+
+  embed:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    depends_on:
+      models: { condition: service_completed_successfully }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - exec /app/llama-server -m /models/embed.gguf -a embedding --embedding --pooling last -c 8192 -b 8192 -ub 8192 -np 1 -ngl 0 --host 0.0.0.0 --port 8080
+    volumes:
+      - models:/models:ro
+    networks: [private]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+
+  store:
+    build: ./store
+    depends_on:
+      model: { condition: service_healthy }
+      embed: { condition: service_healthy }
+    volumes:
+      - store-data:/data
+      - keys:/keys
+      - models:/models:ro
+    networks: [private]
+    restart: unless-stopped
+    healthcheck:
+      # Healthy once it answers and the key the others need has been made.
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:1933/health', timeout=4); assert os.path.exists('/keys/user.key')"]
+      interval: 10s
+      timeout: 6s
+      retries: 60
+      start_period: 30s
+
+  sync:
+    build:
+      context: ..
+      dockerfile: bundle/sync/Dockerfile
+    depends_on:
+      store: { condition: service_healthy }
+    environment:
+      SYNC_EVERY: ${POLYFLOW_SYNC_EVERY:-900}
+    volumes:
+      - sync-state:/state
+      - keys:/keys:ro
+    networks: [private, egress]
+    restart: unless-stopped
+
+  # The one way in from this machine: the store and the model, on localhost,
+  # for the agent host. It forwards bytes and holds nothing.
+  door:
+    image: nginx:1.29-alpine
+    depends_on:
+      store: { condition: service_healthy }
+    volumes:
+      - ./door/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks: [private, egress]
+    ports:
+      - "127.0.0.1:${POLYFLOW_STORE_PORT:-1933}:1933"
+      - "127.0.0.1:${POLYFLOW_MODEL_PORT:-8883}:8080"
+    restart: unless-stopped
+
+networks:
+  private:
+    internal: true
+  egress: {}
+
+volumes:
+  models:
+  store-data:
+  keys:
+  sync-state:

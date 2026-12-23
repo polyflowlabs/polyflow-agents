@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# The private half of the host, as one command. See README.md.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+files=(-f "$here/compose.yml")
+# A graphics card the container can use: let the model have it.
+if [ -e /dev/dri ] && [ "${POLYFLOW_GPU:-auto}" != "off" ]; then
+    files+=(-f "$here/compose.gpu.yml")
+    export POLYFLOW_GPU_LAYERS="${POLYFLOW_GPU_LAYERS:-99}"
+fi
+dc() { docker compose "${files[@]}" "$@"; }
+
+usage() {
+    cat <<'TEXT'
+polyflow-host <command>
+
+  up [--model auto|tiny|small|medium|large]
+                    start everything; the first time, this downloads the models
+  status            what is running, which model, and what has been synced
+  connect-google <client.json>
+                    sign in to Google, read-only, once (README.md)
+  sync-now          fetch mail and calendar now instead of waiting for the timer
+  hermes-profile [name]
+                    point a Hermes profile (default: private) at this bundle
+  logs [service]    follow the logs
+  down              stop everything; what is stored is kept
+TEXT
+}
+
+need_docker() {
+    command -v docker >/dev/null 2>&1 || { echo "Docker is not installed: https://docs.docker.com/engine/install/" >&2; exit 1; }
+    docker compose version >/dev/null 2>&1 || { echo "Docker is here but not its compose plugin." >&2; exit 1; }
+}
+
+cmd="${1:-}"; [ "$#" -gt 0 ] && shift
+
+case "$cmd" in
+up)
+    need_docker
+    if [ "${1:-}" = "--model" ]; then export POLYFLOW_MODEL="${2:?which model?}"; fi
+    dc up --detach --build --wait
+    echo
+    "$0" status
+    ;;
+status)
+    need_docker
+    dc ps --format 'table {{.Service}}\t{{.Status}}'
+    echo
+    dc exec -T store sh -c 'echo "model:  $(cat /models/chat.name) ($(cat /models/chat.preset), $(cat /models/chat.ctx) tokens)"' 2>/dev/null || echo "model:  not chosen yet"
+    dc run --rm -T --no-deps sync status 2>/dev/null | sed -n 's/^signed in:/google:/p; s/^last run:/synced:/p; s/^stored:/stored:/p' || true
+    ;;
+connect-google)
+    need_docker
+    client="${1:?give the OAuth client JSON downloaded from Google Cloud}"
+    [ -f "$client" ] || { echo "no such file: $client" >&2; exit 1; }
+    # Straight into the volume only the sync container mounts.
+    dc run --rm -T --no-deps --entrypoint sh sync -c 'umask 077; cat > /state/client.json' < "$client"
+    dc run --rm --no-deps sync auth
+    echo "Connected. The first sync starts within a minute; \`polyflow-host status\` shows it filling in."
+    dc restart sync >/dev/null
+    ;;
+sync-now)
+    need_docker
+    dc run --rm -T --no-deps sync run "$@"
+    ;;
+hermes-profile)
+    need_docker
+    name="${1:-private}"
+    home="${HERMES_HOME:-$HOME/.hermes}"
+    [ -d "$home" ] || { echo "no Hermes at $home (set HERMES_HOME)" >&2; exit 1; }
+    profile="$home/profiles/$name"
+    model="$(dc exec -T store cat /models/chat.name)"
+    key="$(dc exec -T store cat /keys/user.key)"
+    model_port="${POLYFLOW_MODEL_PORT:-8883}"; store_port="${POLYFLOW_STORE_PORT:-1933}"
+    mkdir -p "$profile"
+    if [ -f "$profile/config.yaml" ]; then cp -p "$profile/config.yaml" "$profile/config.yaml.before-polyflow-host"; fi
+    ( umask 077
+      cat > "$profile/config.yaml" <<YAML
+# Written by polyflow-host. Everything in this profile runs on this machine:
+# do not add a cloud provider here.
+model:
+  provider: custom
+  base_url: http://127.0.0.1:$model_port/v1
+  default: $model
+  api_key: none
+  # Hermes refuses a window under 64,000; the real one is the server's.
+  context_length: 64000
+agent:
+  max_turns: 8
+  reasoning_effort: none
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+  provider: openviking
+display:
+  show_reasoning: false
+# It reads the store and answers: no shell, no files, nothing that sends.
+platform_toolsets:
+  cli:
+    - memory
+    - clarify
+YAML
+      touch "$profile/.env"
+      grep -v -E '^OPENVIKING_(ENDPOINT|API_KEY|ACCOUNT|USER|AGENT)=' "$profile/.env" > "$profile/.env.tmp" || true
+      { cat "$profile/.env.tmp"; echo "OPENVIKING_ENDPOINT=http://127.0.0.1:$store_port"; echo "OPENVIKING_API_KEY=$key"; echo "OPENVIKING_AGENT=hermes"; } > "$profile/.env"
+      rm -f "$profile/.env.tmp" )
+    echo "Hermes profile \"$name\" now uses this bundle: model $model, store on 127.0.0.1:$store_port."
+    echo "Restart \`hermes serve\` for the phone to see it."
+    ;;
+logs)
+    need_docker
+    dc logs --follow --tail 50 "$@"
+    ;;
+down)
+    need_docker
+    dc down
+    ;;
+""|help|-h|--help)
+    usage
+    ;;
+*)
+    echo "unknown command: $cmd" >&2; usage >&2; exit 2
+    ;;
+esac
