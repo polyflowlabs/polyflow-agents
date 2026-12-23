@@ -72,10 +72,12 @@ python3 -c 'import json,os; print("OPENVIKING_API_KEY=" + json.load(open(os.path
   | sudo install -o ksync -g ksync -m 600 /dev/stdin /var/lib/ksync/openviking.env
 ```
 
-The timer reads that file by itself. For the commands below that you run by
-hand, add `--preserve-env`-free access to it by starting them with
-`sudo -u ksync sh -c '. /var/lib/ksync/openviking.env; export OPENVIKING_API_KEY; KNOWLEDGE_SYNC_HOME=/var/lib/ksync python3 /opt/knowledge-sync/sync.py run --max 5'`
-in place of the plain `run` lines.
+The timer reads that file by itself. When you run `sync.py run` by hand (step
+4), load the key first:
+
+```bash
+sudo -u ksync sh -c '. /var/lib/ksync/openviking.env; export OPENVIKING_API_KEY; KNOWLEDGE_SYNC_HOME=/var/lib/ksync python3 /opt/knowledge-sync/sync.py run --max 5'
+```
 
 ### 3. Sign in
 
