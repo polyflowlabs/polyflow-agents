@@ -1,0 +1,23 @@
+[Unit]
+Description=Gmail and Google Calendar into the knowledge store (read-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ksync
+Group=ksync
+ExecStart=/usr/bin/python3 /opt/knowledge-sync/sync.py run
+# It needs the network and its own home, and nothing else on this machine.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+ReadWritePaths=/var/lib/ksync
+Environment=KNOWLEDGE_SYNC_HOME=/var/lib/ksync
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# The first pass is long: each document takes the store several seconds.
+TimeoutStartSec=2h

@@ -56,3 +56,7 @@ jobs:
 
       - name: Gate, triage, bridge and Hermes client checks
         run: .venv/bin/python scripts/charm-check.py
+
+      # Standard library only, by design: it runs as a Linux user of its own.
+      - name: Knowledge sync (read-only Google access, rendering, runs)
+        run: python3 -W error host/knowledge_sync/test_sync.py
