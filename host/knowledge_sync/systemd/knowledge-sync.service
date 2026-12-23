@@ -14,6 +14,8 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 ReadWritePaths=/var/lib/ksync
 Environment=KNOWLEDGE_SYNC_HOME=/var/lib/ksync
+# OPENVIKING_API_KEY, when the store asks for a key (README.md, step 2).
+EnvironmentFile=-/var/lib/ksync/openviking.env
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

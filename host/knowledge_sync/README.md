@@ -64,6 +64,19 @@ sudo install -o ksync -g ksync -m 600 ~/Downloads/client_secret_*.json /var/lib/
 The script is owned by root so that nothing running as you, an agent included,
 can change the code that holds the token. Delete the downloaded JSON afterwards.
 
+If OpenViking asks for a key (`auth_mode` is `api_key` in its `/health`), hand
+the tool the user key the command-line client already has:
+
+```bash
+python3 -c 'import json,os; print("OPENVIKING_API_KEY=" + json.load(open(os.path.expanduser("~/.openviking/ovcli.conf")))["api_key"])' \
+  | sudo install -o ksync -g ksync -m 600 /dev/stdin /var/lib/ksync/openviking.env
+```
+
+The timer reads that file by itself. For the commands below that you run by
+hand, add `--preserve-env`-free access to it by starting them with
+`sudo -u ksync sh -c '. /var/lib/ksync/openviking.env; export OPENVIKING_API_KEY; KNOWLEDGE_SYNC_HOME=/var/lib/ksync python3 /opt/knowledge-sync/sync.py run --max 5'`
+in place of the plain `run` lines.
+
 ### 3. Sign in
 
 ```bash
@@ -100,13 +113,14 @@ and `viking://resources/calendar` in OpenViking and `/var/lib/ksync/state.json`.
 
 ## Limits worth knowing
 
-- **The store itself is open to this machine.** OpenViking listens on
-  `127.0.0.1` without a key, so any program running on the server can query it,
-  including an agent with a terminal tool. The token is protected by the
-  separate user; the *text of your mail*, once stored, is protected only by
-  which agents can reach the store. Keep terminal tools off any profile that
-  runs on a cloud model, or give OpenViking an API key
-  (`OPENVIKING_API_KEY` is honoured here).
+- **The stored text is only as private as the store.** Without a key,
+  OpenViking answers any program on the server. Give it one (`server.root_api_key`
+  in `ov.conf`, then a user key; `OPENVIKING_API_KEY` is honoured here). A key
+  stops a casual `curl`, but it sits in files owned by whoever runs OpenViking
+  and Hermes, so an agent with a terminal tool running as that same user could
+  still read it. The token is protected by the separate user; the *text of
+  your mail*, once stored, is not. Keep terminal tools off any profile that
+  runs on a cloud model.
 - **Mail is untrusted text.** A message can contain instructions aimed at a
   model. The profile that reads the store should have no tool that sends,
   deletes or runs anything.
