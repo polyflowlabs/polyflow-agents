@@ -36,22 +36,27 @@ const INDEX_HTML = `<!doctype html>
 // Only what the runtime has no component for: the number itself. Colours come
 // from the runtime's variables, so the page follows the phone's theme.
 const STYLE_CSS = `.count { font-size: 96px; font-weight: 700; line-height: 1.1; text-align: center; padding: 8px 0; font-variant-numeric: tabular-nums; color: var(--fontColor); }
-.answer { margin: 0; min-height: 20px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; color: var(--fontColorSecondary); }
+.answer { margin: 0; min-height: 20px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; color: var(--fontColorMuted); }
 `
 
 // Written the way the agent is told to write one (`app_ui_reference`): no
 // build step, the `html` tagged template in place of JSX, and the count kept
 // on the host by `PolyflowApp.useStored`.
-const APP_JS = `const { Button, Card, Pill, Switch } = PolyflowUI;
+const APP_JS = `const { Button, Card, Pill, SegmentedToggle } = PolyflowUI;
+
+const STEPS = [
+  { value: 1, label: 'By 1' },
+  { value: 5, label: 'By 5' },
+  { value: 10, label: 'By 10' }
+];
 
 function App() {
   const [count, setCount, ready] = PolyflowApp.useStored('count', 0);
-  const [big, setBig] = PolyflowApp.useStored('big-steps', false);
+  const [step, setStep] = PolyflowApp.useStored('step', 1);
   const [answer, setAnswer] = React.useState('');
   const [outside, setOutside] = React.useState('');
   const toast = PolyflowApp.useToast();
   const theme = PolyflowApp.useTheme();
-  const step = big ? 10 : 1;
 
   function ask() {
     setAnswer('Asking…');
@@ -85,7 +90,7 @@ function App() {
           <\${Button} className="pf-grow" aria-label="Fewer" onPress=\${() => setCount(count - step)}>−\${step}<//>
           <\${Button} className="pf-grow" variant="primary" aria-label="More" onPress=\${() => setCount(count + step)}>+\${step}<//>
         </div>
-        <\${Switch} isSelected=\${big} onChange=\${setBig}>Count in tens<//>
+        <\${SegmentedToggle} aria-label="Step" options=\${STEPS} value=\${step} onChange=\${setStep} />
       <//>
 
       <\${Button} variant="secondary" onPress=\${ask}>Ask the agent about this number<//>

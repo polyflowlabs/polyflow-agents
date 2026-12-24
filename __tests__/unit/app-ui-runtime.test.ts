@@ -64,7 +64,7 @@ describe('the committed runtime', () => {
     const header = script.slice(0, script.indexOf('*/'))
 
     expect(APP_UI_VERSION).toBe(`${APP_UI_VERSIONS['@polyflowrobotics/ui-components']}-r1`)
-    expect(APP_UI_VERSIONS['@polyflowrobotics/ui-components']).toBe('0.0.9')
+    expect(APP_UI_VERSIONS['@polyflowrobotics/ui-components']).toBe('0.1.0')
 
     for (const [name, version] of Object.entries(APP_UI_VERSIONS)) {
       expect(JSON.parse(read(`node_modules/${name}/package.json`)).version).toBe(version)
@@ -77,7 +77,7 @@ describe('the committed runtime', () => {
     }
 
     expect(reference.version).toBe(APP_UI_VERSION)
-    expect(read('assets/app-ui/THIRD_PARTY.md')).toContain(`| @polyflowrobotics/ui-components | 0.0.9 |`)
+    expect(read('assets/app-ui/THIRD_PARTY.md')).toContain(`| @polyflowrobotics/ui-components | 0.1.0 |`)
   })
 
   it('asks for nothing an app\'s page is refused', () => {
@@ -310,6 +310,46 @@ describe('the runtime in a page', () => {
     expect(document.getElementById('count').textContent).toBe('2')
     expect(store.count).toBe(2)
     expect(document.body.textContent).toContain('light')
+    expect(errors).toEqual([])
+    close()
+  })
+
+  // The reference tells the agent where the published code does less than
+  // its declarations say. Those notes are only true of one version: this
+  // holds them to the runtime that is built, so a new version that puts one
+  // right (as 0.1.0 did the first two) fails here until the note is changed.
+  it('does what the reference says of it, where that is less than the library declares', async () => {
+    const { window, document, errors, settle, close } = page()
+
+    window.eval(`
+      const { Alert, AutoComplete, SearchField, Switch } = PolyflowUI;
+      window.__said = [];
+      function Probe() {
+        return html\`<div>
+          <div id="search"><\${SearchField} placeholder="Find" defaultValue="tea" /></div>
+          <div id="switch"><\${Switch} label="Never drawn" description="Drawn" onToggle=\${() => __said.push('toggle')} onChange=\${on => __said.push('change:' + on)}>Text<//></div>
+          <div id="alert"><\${Alert} variant="error">Plain<//></div>
+          <div id="complete"><\${AutoComplete} options=\${[{ label: 'a', value: 'a' }]} onSelected=\${() => {}} onRemoved=\${() => {}} /></div>
+        </div>\`;
+      }
+      PolyflowApp.mount(Probe);`)
+    await settle()
+
+    // Put right in 0.1.0: a SearchField takes a value, a Switch draws its description.
+    expect(document.querySelector('#search input').value).toBe('tea')
+    expect(document.getElementById('switch').textContent).toBe('TextDrawn')
+
+    // As it was: a Switch's `label` and `onToggle`, an Alert's `variant`, AutoComplete.
+    document.querySelector('#switch input').click()
+    await settle()
+    expect(window.__said).toEqual(['change:true'])
+    expect(document.querySelector('#alert > div').className.split(' ').filter((name: string) => name.startsWith('_'))).toHaveLength(1)
+    expect(document.getElementById('complete').innerHTML).toBe('')
+    expect(reference.leftOut.AutoComplete).toMatch(/Draws nothing/)
+    expect(reference.components.Alert.notes).toMatch(/variant/)
+    expect(reference.components.Switch.props).toHaveProperty('description')
+    expect(reference.components.Switch.props).not.toHaveProperty('label')
+    expect(reference.components.SearchField.props).toHaveProperty('value')
     expect(errors).toEqual([])
     close()
   })

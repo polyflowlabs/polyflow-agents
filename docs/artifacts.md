@@ -658,7 +658,7 @@ writing) and committed under `assets/app-ui/`:
 
 | | |
 |---|---|
-| `@polyflowrobotics/ui-components` 0.0.9 | the components, from npm as published |
+| `@polyflowrobotics/ui-components` 0.1.0 | the components, from npm as published |
 | React 19 and ReactDOM | what the components are written in |
 | `htm` | markup without JSX or a build step |
 | a chosen set of Font Awesome Free icons | for the components' `icon` props; the library exports none |
@@ -712,13 +712,20 @@ function App() {
 PolyflowApp.mount(App);
 ```
 
-**The theme and the edges.** The library themes by a class on an ancestor
-(`.theme-dark *`). The runtime puts `theme-light` or `theme-dark` on `<html>`
-from the `data-theme` the bridge wrote (§8.4), as its script loads — in the
-`<head>`, so before anything is painted — and again on `polyflowlook`. Opened
-somewhere with no bridge, it goes by `prefers-color-scheme`. Its stylesheet
-gives `body` the theme's background and text colour and pads it by
-`--polyflow-safe-*`, falling back to `env(safe-area-inset-*)`.
+**The theme and the edges.** The library themes by a class: the element that
+carries `theme-light` or `theme-dark`, and everything under it, gets that
+theme's colours as CSS variables (`.theme-dark, .theme-dark *`). The runtime
+puts the class on `<html>` from the `data-theme` the bridge wrote (§8.4), as
+its script loads — in the `<head>`, so before anything is painted — and again
+on `polyflowlook`. Opened somewhere with no bridge, it goes by
+`prefers-color-scheme`. Its stylesheet gives `body` the theme's background
+and text colour and pads it by `--polyflow-safe-*`, falling back to
+`env(safe-area-inset-*)`. The library also has a grey theme, which nothing on
+the phone asks for, and three density classes (`density-compact` and two
+more) that set variables none of its published rules read, so the runtime
+sets no density: there is nothing for one to change. What it does have for a
+narrow screen is its own rules under `max-width: 768px`, which a phone meets
+without being asked.
 
 **How the phone carries it.** As two Metro assets with an extension of their
 own, `.appui` (`metro.config.js`), not as JavaScript: a megabyte of someone
@@ -754,6 +761,10 @@ the build, which fails rather than ship it:
 
 - The stylesheet `@import`s a font from Google. The import is cut and the
   phone's interface font is named instead; no font file is carried.
+- The stylesheet repeats its themes once for each component under class names
+  that only one of them uses. The copies nothing can match are cut, which
+  halves the file; the build checks each name against the library's code
+  before it cuts.
 - No `eval`, `new Function`, worker, dynamic `import()`, `fetch`,
   `XMLHttpRequest`, `WebSocket` or beacon appears in the script.
 - The components add `<style>` elements and inline styles to the page (Font
@@ -766,13 +777,17 @@ complete app, the component names and the half-dozen rules a model gets wrong
 argument an overview, with a component's name its props and an example. Both
 come from `host/polyflow_agents_push/ui_reference.py`, which the build writes
 from the package's published type declarations and
-`scripts/app-ui/reference.mjs`. Only what version 0.0.9 on npm exports is
+`scripts/app-ui/reference.mjs`. Only what version 0.1.0 on npm exports is
 documented, and where its code does less than its declarations say, the
 reference says what it does: an `Alert`'s `variant` has no effect, a `Switch`
-takes its text as children and ignores `label`, `AutoComplete` draws nothing,
-a `ToggleButton` does not report its state, a `SearchField` cannot be given a
-value. A toast's `description` is set as HTML by the library; the reference
-says to keep outside text out of it.
+takes its text as children and ignores `label` and `onToggle`, `AutoComplete`
+draws nothing, a `ToggleButton` does not report its state. A toast's
+`description` is set as HTML by the library; the reference says to keep
+outside text out of it. A test holds these notes to the built runtime, so a
+version that puts one right fails until the note goes. Of what 0.1.0 added,
+two are left out, each with its reason in the reference: `SpotlightSearch` (a
+command palette worked from a keyboard) and `CollapsibleSearch` (the search
+inside `PageHeader`).
 
 **Where it is tested.** `__tests__/unit/app-ui-runtime.test.ts` rebuilds and
 compares the committed files, checks their hashes and versions, and runs the

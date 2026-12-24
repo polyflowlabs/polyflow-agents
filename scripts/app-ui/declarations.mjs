@@ -9,7 +9,7 @@
  * `reference.mjs` and held to by rendering every example.
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
@@ -39,7 +39,8 @@ function describeFile(path) {
       for (const member of node.members) {
         if (!ts.isPropertySignature(member) || !member.name) continue
 
-        props[member.name.getText()] = { type: member.type ? oneLine(member.type.getText()) : 'unknown', optional: Boolean(member.questionToken) }
+        // `"aria-label"?: string` is a name in quotes.
+        props[ts.isStringLiteral(member.name) ? member.name.text : member.name.getText()] = { type: member.type ? oneLine(member.type.getText()) : 'unknown', optional: Boolean(member.questionToken) }
       }
 
       interfaces[node.name.text] = { props, extends: (node.heritageClauses ?? []).flatMap(clause => clause.types.map(type => oneLine(type.getText()))) }
@@ -67,12 +68,13 @@ export function describeLibrary(root) {
   const components = {}
   const enums = {}
 
-  for (const [, from] of index.matchAll(/export \* from "\.\/([^"]+)"/g)) {
+  for (const [, from] of index.matchAll(/export \* from ["']\.\/([^"']+)["']/g)) {
     // The stylesheet's class-name map: not a declaration file.
     if (from.endsWith('.scss')) continue
 
+    // A folder's `index.d.ts`, or a file of its own (`components/Label/ValueLabel`).
     const direct = join(root, `${from}.d.ts`)
-    const path = from.startsWith('components/') ? join(root, from, 'index.d.ts') : direct
+    const path = existsSync(direct) ? direct : join(root, from, 'index.d.ts')
     const file = describeFile(path)
 
     Object.assign(enums, file.enums)
