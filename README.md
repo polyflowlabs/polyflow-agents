@@ -11,13 +11,16 @@ type, spacing). This file is the short version of how to run it.
 
 ```bash
 npm install
-npm start          # then press i / a, or scan the QR with Expo Go
+npm run go         # then scan the QR with Expo Go, or press i / a
 ```
 
-**Pinned to Expo SDK 54** (React Native 0.81, React 19.1) so the store build of
-Expo Go loads it directly. Expo Go only runs the SDK it was built against, so
-this pin is what keeps `npm start` → scan → running on a phone with no build
-step. Bump it deliberately, alongside the Expo Go on the device — and note that
+**On Expo SDK 58** (React Native 0.88, React 19.3), the SDK the store build of
+Expo Go runs today. Expo Go only runs the one SDK it was built against, so the
+project has to follow it: when the store Expo Go moves to SDK 59, this stops
+loading there until the project moves too. `npm run go` is `expo start --go`:
+the project also has `expo-dev-client`, so a plain `npm start` offers the QR
+for a development build, which Expo Go will not open. On an iPhone, Expo Go
+must be signed in to the same Expo account as `npx expo login` on the computer.
 Expo Go stops being an option the moment the app needs a native module outside
 the SDK, at which point §10.1's EAS development build takes over.
 

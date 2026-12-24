@@ -10,6 +10,35 @@ if [ -e /dev/dri ] && [ "${POLYFLOW_GPU:-auto}" != "off" ]; then
     export POLYFLOW_GPU_LAYERS="${POLYFLOW_GPU_LAYERS:-99}"
 fi
 dc() { docker compose "${files[@]}" "$@"; }
+# A setting: from the environment, else from .env beside this file, else a default.
+setting() {
+    local value="${!1:-}"
+    if [ -z "$value" ] && [ -f "$here/.env" ]; then
+        value="$(sed -n "s/^$1=//p" "$here/.env" | tail -n 1)"
+    fi
+    printf '%s' "${value:-$2}"
+}
+# The address a phone on the same network reaches this machine at.
+address() {
+    local found bind
+    found="$(setting POLYFLOW_ADDRESS "")"
+    bind="$(setting POLYFLOW_AGENT_BIND 0.0.0.0)"
+    [ -n "$found" ] || { [ "$bind" = 0.0.0.0 ] || found="$bind"; }
+    [ -n "$found" ] || found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
+    [ -n "$found" ] || found="$(ipconfig getifaddr en0 2>/dev/null || true)"
+    [ -n "$found" ] || found="$(hostname)"
+    printf '%s' "$found"
+}
+pair_phone() {
+    local code link
+    code="$(dc exec -T -u hermes agent polyflow-phone code "$@")"
+    link="polyflowagents://pair?h=$(address):$(setting POLYFLOW_AGENT_PORT 9119)&p=$(setting POLYFLOW_WATCH_PORT 9121)&c=$code"
+    echo "Scan this with the phone's camera, or in the app under Add a server:"
+    echo
+    printf '%s\n' "$link" | dc exec -T agent polyflow-phone qr
+    echo "It works once, for ten minutes, for a phone that can reach $(address)."
+    echo "POLYFLOW_ADDRESS in .env names another address, if that one is wrong."
+}
 # The images this folder builds; the rest are other projects' own.
 ours=(models store sync agent sandbox)
 
@@ -27,6 +56,11 @@ polyflow-host <command>
                     showing it. OpenRouter unless --url names another
                     OpenAI-compatible address.
   disconnect-cloud  forget that key
+  pair-phone [label]
+                    show a QR code a phone scans to connect, with a sign-in of
+                    its own; nothing to type
+  phones            the phones paired that way
+  unpair-phone <id> sign one of them out
   pair-watch <name> [label]
                     let a watch in; shows the token it presents, once
   update            get the newest version; settings and data are kept
@@ -93,6 +127,8 @@ up)
     echo
     "$0" status
     [ -z "$password" ] || show_login "$password"
+    # The first time, a code to scan saves typing any of that.
+    [ -z "$password" ] || { echo; pair_phone; }
     ;;
 new-password)
     need_docker
@@ -129,6 +165,19 @@ connect-cloud)
     unset key
     dc restart agent >/dev/null
     echo "The cloud agent is on, with $model. It appears in the app as \"cloud\"."
+    ;;
+pair-phone)
+    need_docker
+    pair_phone "$@"
+    ;;
+phones)
+    need_docker
+    dc exec -T -u hermes agent polyflow-phone list
+    ;;
+unpair-phone)
+    need_docker
+    dc exec -T -u hermes agent polyflow-phone forget "${1:?which phone? see: polyflow-host phones}"
+    echo "That phone is signed out."
     ;;
 pair-watch)
     need_docker

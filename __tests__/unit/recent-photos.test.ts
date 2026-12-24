@@ -20,7 +20,7 @@ const library = {
 const prepareImage = jest.fn<(source: unknown) => Promise<unknown>>()
 const platform = { OS: 'ios' }
 
-jest.mock('expo-media-library', () => library)
+jest.mock('expo-media-library/legacy', () => library)
 jest.mock('react-native', () => ({ Platform: platform }))
 jest.mock('@/platform/image-attachments', () => ({ prepareImage }))
 
