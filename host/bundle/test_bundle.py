@@ -2,7 +2,7 @@
 """The bundle's rules, without starting a container: `python3 host/bundle/test_bundle.py`.
 
 Two things here must not drift: which model a machine is given, and the wiring
-that keeps the store and the token private.
+that keeps the store and the mail password private.
 """
 
 import importlib.util
@@ -73,7 +73,7 @@ class Wiring(unittest.TestCase):
             self.assertEqual(self.networks(name), ["private"], name)
             self.assertFalse(self.services[name].get("ports"), f"{name} publishes no port of its own")
 
-    def test_only_the_sync_holds_the_token(self) -> None:
+    def test_only_the_sync_holds_the_mail_password(self) -> None:
         holders = [name for name, service in self.services.items()
                    if any(v.get("source") == "sync-state" for v in service.get("volumes") or [])]
         self.assertEqual(holders, ["sync"])
@@ -112,7 +112,7 @@ class Wiring(unittest.TestCase):
 
     def test_the_door_opens_the_agent_and_keeps_the_rest_to_this_machine(self) -> None:
         ports = {p["target"]: p.get("host_ip") for p in self.services["door"]["ports"]}
-        self.assertEqual(sorted(ports), [1933, 8080, 9119])
+        self.assertEqual(sorted(ports), [1933, 8080, 9119, 9121])
         self.assertEqual((ports[1933], ports[8080]), ("127.0.0.1", "127.0.0.1"))
         published = [name for name, service in self.services.items() if service.get("ports")]
         self.assertEqual(published, ["door"])
@@ -130,9 +130,9 @@ class Agent(unittest.TestCase):
         # The store's key goes in the environment file, never in this one.
         self.assertEqual(re.findall(r"api_key: (\S+)", text), ["none"])
 
-    def test_the_private_agent_has_no_shell_and_would_use_the_sandbox(self) -> None:
+    def test_the_private_agent_has_no_shell_settings_at_all(self) -> None:
         text = start.config_yaml("qwen3-4b")
-        self.assertIn("  backend: ssh\n  ssh_host: sandbox\n", text)
+        self.assertNotIn("terminal:", text)
         self.assertIn("allow_lazy_installs: false", text)
 
     def cloud(self, url: str = "") -> str:
@@ -174,6 +174,60 @@ class Wrapper(unittest.TestCase):
         self.assertIn("base_url: http://127.0.0.1:", yaml)
         self.assertEqual(re.findall(r"^\s+- (\w+)$", yaml, re.M), ["memory", "clarify"])
         self.assertNotIn("terminal", yaml)
+
+    def test_speech_is_made_and_understood_here_for_both_agents(self) -> None:
+        for yaml in (start.config_yaml("m"), start.cloud_yaml("m", "", "/k")):
+            self.assertIn("tts:\n  provider: piper\n", yaml)
+            self.assertIn("stt:\n  provider: local\n", yaml)
+
+
+class WatchDoor(unittest.TestCase):
+    """The one request a watch may make, and nothing else."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location("watch_door", HERE / "agent" / "watch_door.py")
+        cls.door = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.door)
+
+    def ask(self, target: str, method: str = "GET", **changed: str) -> bytes:
+        headers = {
+            "Host": "host:9121",
+            "Upgrade": "websocket",
+            "Connection": "Upgrade",
+            "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            "Sec-WebSocket-Version": "13",
+            **changed,
+        }
+        lines = [f"{method} {target} HTTP/1.1"] + [f"{name}: {value}" for name, value in headers.items()]
+        return "\r\n".join(lines).encode()
+
+    def test_the_watch_socket_opens(self) -> None:
+        self.assertEqual(self.door.upgrade(self.ask(self.door.ROUTE)), "dGhlIHNhbXBsZSBub25jZQ==")
+
+    def test_no_other_route_or_request_passes(self) -> None:
+        route = self.door.ROUTE
+        for request in (
+            self.ask("/api/ws"),
+            self.ask("/api/sessions"),
+            self.ask(route + "/../../../ws"),
+            self.ask(route.replace("/charm/ws", "/charm/status")),
+            self.ask(route, method="POST"),
+            self.ask(route, Upgrade="h2c"),
+            self.ask(route, **{"Sec-WebSocket-Key": "short"}),
+            self.ask(route, **{"Sec-WebSocket-Key": "x\r\nX-Injected: 1"}),
+            b"",
+            b"\xff\xfe",
+        ):
+            self.assertIsNone(self.door.upgrade(request), request)
+
+    def test_what_goes_to_hermes_is_written_here(self) -> None:
+        # The caller's own token, headers and query never reach Hermes.
+        asked = self.ask(self.door.ROUTE + "?token=theirs&profile=cloud", Origin="http://elsewhere", Cookie="a=b")
+        sent = self.door.request(self.door.upgrade(asked), "ours").decode()
+        self.assertTrue(sent.startswith(f"GET {self.door.ROUTE}?token=ours HTTP/1.1\r\n"))
+        for theirs in ("theirs", "profile", "Origin", "Cookie", "elsewhere"):
+            self.assertNotIn(theirs, sent)
 
 
 if __name__ == "__main__":

@@ -24,9 +24,15 @@ polyflow-host <command>
                     showing it. OpenRouter unless --url names another
                     OpenAI-compatible address.
   disconnect-cloud  forget that key
+  pair-watch <name> [label]
+                    let a watch in; shows the token it presents, once
   status            what is running, which model, and what has been synced
-  connect-google <client.json>
-                    sign in to Google, read-only, once (README.md)
+  connect-mail [--address you@example.com]
+                    read a mailbox, with an app password it asks for unseen
+  connect-calendar --ics <private address> | --caldav <server>
+                    read a calendar
+  disconnect-mail, disconnect-calendars
+                    forget them; what is stored stays
   sync-now          fetch mail and calendar now instead of waiting for the timer
   hermes-profile [name]
                     point a Hermes profile (default: private) at this bundle
@@ -79,7 +85,7 @@ status)
     dc ps --format 'table {{.Service}}\t{{.Status}}'
     echo
     dc exec -T store sh -c 'echo "model:  $(cat /models/chat.name) ($(cat /models/chat.preset), $(cat /models/chat.ctx) tokens)"' 2>/dev/null || echo "model:  not chosen yet"
-    dc run --rm -T --no-deps sync status 2>/dev/null | sed -n 's/^signed in:/google:/p; s/^last run:/synced:/p; s/^stored:/stored:/p' || true
+    dc run --rm -T --no-deps sync status 2>/dev/null | sed -n 's/^mail:  */mail:   /p; s/^calendars:/calendars:/p; s/^last run:/synced:/p; s/^stored:/stored:/p' || true
     ;;
 connect-cloud)
     need_docker
@@ -104,21 +110,45 @@ connect-cloud)
     dc restart agent >/dev/null
     echo "The cloud agent is on, with $model. It appears in the app as \"cloud\"."
     ;;
+pair-watch)
+    need_docker
+    id="${1:?give the watch a name, for example: pair-watch my-watch}"
+    token="$(dc exec -T agent polyflow-pair "$id" "${2:-}")"
+    cat <<TEXT
+Paired "$id". On the watch, set:
+
+    address  ws://<this machine>:${POLYFLOW_WATCH_PORT:-9121}/api/plugins/polyflow_agents_push/charm/ws
+    device   $id
+    token    $token
+
+The token is shown once. The watch talks to the private agent.
+TEXT
+    ;;
 disconnect-cloud)
     need_docker
     dc run --rm -T cloud cloud-off
     dc restart agent >/dev/null
     echo "The cloud key is forgotten. The agent's conversations are kept."
     ;;
-connect-google)
+connect-mail|connect-calendar)
     need_docker
-    client="${1:?give the OAuth client JSON downloaded from Google Cloud}"
-    [ -f "$client" ] || { echo "no such file: $client" >&2; exit 1; }
-    # Straight into the volume only the sync container mounts.
-    dc run --rm -T --no-deps --entrypoint sh sync -c 'umask 077; cat > /state/client.json' < "$client"
-    dc run --rm --no-deps sync auth
-    echo "Connected. The first sync starts within a minute; \`polyflow-host status\` shows it filling in."
+    # The password is typed into the sync container itself, the only one that
+    # keeps it; it is not an argument and never passes through this script.
+    if [ -t 0 ]; then
+        dc run --rm --no-deps sync "$cmd" "$@"
+    else
+        dc run --rm -T --no-deps sync "$cmd" "$@"
+    fi
+    echo "The first sync starts within a minute; \`polyflow-host status\` shows it filling in."
     dc restart sync >/dev/null
+    ;;
+disconnect-mail)
+    need_docker
+    dc run --rm -T --no-deps sync disconnect mail
+    ;;
+disconnect-calendars)
+    need_docker
+    dc run --rm -T --no-deps sync disconnect calendars
     ;;
 sync-now)
     need_docker

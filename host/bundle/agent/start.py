@@ -25,6 +25,7 @@ secret that signs sessions.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
@@ -139,7 +140,7 @@ def cloud_yaml(model: str, url: str, key_file: Path) -> str:
 # no key to the store, and what it runs, it runs in the sandbox container.
 model:
 {provider}  default: {model}
-{SANDBOX.format(key=key_file)}plugins:
+{SANDBOX.format(key=key_file)}{VOICE}plugins:
   enabled:
     - polyflow_agents_push
   disabled: []
@@ -149,6 +150,18 @@ security:
 platform_toolsets:
   cli:
 {"".join(f"    - {tool}" + chr(10) for tool in CLOUD_TOOLSETS)}"""
+
+
+# Speech is made and understood on this machine. Left unset, Hermes speaks
+# through an online voice, which would send every answer read aloud there.
+VOICE = """tts:
+  provider: piper
+  piper:
+    voice: en_US-lessac-medium
+    voices_dir: /opt/polyflow/voices
+stt:
+  provider: local
+"""
 
 
 def config_yaml(model: str) -> str:
@@ -176,8 +189,7 @@ memory:
     agent: hermes
 display:
   show_reasoning: false
-# It has no shell. Were one ever switched on, it would be the sandbox's.
-{SANDBOX.format(key=HOME / "sandbox" / "id_ed25519")}plugins:
+{VOICE}plugins:
   enabled:
     - polyflow_agents_push
   disabled: []
@@ -188,7 +200,34 @@ platform_toolsets:
 {toolsets}"""
 
 
-def prepare() -> None:
+def prepare_watch(uid: int, gid: int) -> str:
+    """Let the watch bridge, which runs inside Hermes, talk to Hermes.
+
+    It needs a credential of its own, and the login's password is kept nowhere
+    to give it. So each start makes a token, hands it to Hermes as its session
+    token and to the bridge in its settings. Paired devices are kept. Returns
+    the token.
+    """
+    token = secrets.token_urlsafe(32)
+    folder = HOME / "polyflow_agents_push" / "charm"
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in (folder.parent, folder):
+        os.chown(path, uid, gid)
+    path = folder / "config.json"
+    try:
+        config = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        config = {}
+    # Watch turns run as the private agent: the default profile.
+    config["hermes"] = {"url": "http://127.0.0.1:9119", "token": token}
+    config["fake_hermes"] = False
+    config.setdefault("devices", {})
+    write_private(path, json.dumps(config, indent=2) + "\n")
+
+    return token
+
+
+def prepare() -> str:
     if not LOGIN.exists():
         sys.exit("No login yet. Start the bundle with `polyflow-host up`, which makes one.")
     for wanted in (MODELS / "chat.name", STORE_KEY):
@@ -227,6 +266,8 @@ def prepare() -> None:
     }, OURS)
 
     prepare_cloud(uid, gid)
+
+    return prepare_watch(uid, gid)
 
 
 def prepare_cloud(uid: int, gid: int) -> None:
@@ -284,7 +325,7 @@ def main(argv: list[str]) -> None:
     elif command == "cloud-off":
         CLOUD.unlink(missing_ok=True)
     elif command == "serve":
-        prepare()
+        os.environ["HERMES_DASHBOARD_SESSION_TOKEN"] = prepare()
         os.environ.update(read_env(LOGIN))
         os.execv(HERMES, [HERMES, "serve", "--host", "0.0.0.0", "--port", "9119", "--skip-build"])
     else:

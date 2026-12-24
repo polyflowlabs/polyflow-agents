@@ -15,8 +15,35 @@ RUN set -eu; export PATH="/command:$PATH" HERMES_HOME=/opt/polyflow/seed HOME=/o
     test -f node_modules/@openviking/hermes-plugin/run.mjs; \
     mv /opt/polyflow/seed/plugins /opt/polyflow/plugins; rm -rf /opt/polyflow/seed /opt/polyflow/plugins/*.lock
 
+# The phone app and the watch bridge, as already installed on people's
+# devices, start a chat with an empty working folder. This Hermes refuses that
+# where earlier ones took it to mean "yours". Read empty as not given; the
+# build stops if the line this changes is no longer there.
+RUN python3 - <<'PY'
+from pathlib import Path
+path = Path("/opt/hermes/gateway/session_policy.py")
+text = path.read_text()
+old = "    cwd_named = 'cwd' in params\n"
+assert text.count(old) == 1, "session_policy.py has changed: look at the empty-cwd patch again"
+path.write_text(text.replace(old, "    cwd_named = bool(params.get('cwd'))\n"))
+PY
+
+# The voice answers are read aloud in, so speech is made here and not by an
+# online service.
+RUN set -eu; mkdir -p /opt/polyflow/voices; \
+    /opt/hermes/.venv/bin/python -m piper.download_voices en_US-lessac-medium --download-dir /opt/polyflow/voices; \
+    test -f /opt/polyflow/voices/en_US-lessac-medium.onnx; chmod -R a+rX /opt/polyflow/voices
+
 COPY polyflow_agents_push /opt/polyflow/plugins/polyflow_agents_push
 COPY bundle/agent/start.py /opt/polyflow/start.py
+COPY bundle/agent/pair.py /usr/local/bin/polyflow-pair
+RUN chmod 755 /usr/local/bin/polyflow-pair
+
+# The watch's way in, kept running beside Hermes by the image's own supervisor.
+COPY bundle/agent/watch_door.py /opt/polyflow/watch_door.py
+RUN set -eu; d=/etc/s6-overlay/s6-rc.d; mkdir -p $d/polyflow-watch; echo longrun > $d/polyflow-watch/type; \
+    printf '#!/bin/sh\nexec /command/s6-setuidgid hermes /opt/hermes/.venv/bin/python /opt/polyflow/watch_door.py\n' > $d/polyflow-watch/run; \
+    chmod 755 $d/polyflow-watch/run; touch $d/user/contents.d/polyflow-watch
 
 ENV HERMES_HOME=/opt/data
 ENTRYPOINT ["/opt/hermes/.venv/bin/python", "/opt/polyflow/start.py"]

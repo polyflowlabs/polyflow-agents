@@ -25,10 +25,10 @@ phone app with this machine's address, port 9119, and those two.
 | `model` | The chat model (llama.cpp) | No |
 | `embed` | The embedding model, on the processor | No |
 | `store` | OpenViking, the knowledge store | No |
-| `sync` | Reads Gmail and Google Calendar, read-only, every 15 minutes ([`../knowledge_sync`](../knowledge_sync)) | Yes, to Google |
+| `sync` | Reads a mailbox and calendars, read-only, every 15 minutes, and without a pause while a first pass still has mail waiting ([`../knowledge_sync`](../knowledge_sync)) | Yes, to your mail and calendar servers |
 | `agent` | Hermes, with both agents and the phone and watch plugin | Yes: the cloud agent's model, and push notifications |
 | `sandbox` | Where the cloud agent's shell, files, code and desktop run | Yes; it cannot reach the models or the store |
-| `door` | Forwards port 9119 to the agent; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |
+| `door` | Forwards port 9119 to the agent and port 9121 to its watch door; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |
 
 ## The privacy rule is the wiring
 
@@ -40,7 +40,7 @@ phone app with this machine's address, port 9119, and those two.
   separate container that is not on the private network and holds no key. It
   has no memory provider and no key to the store. See "Two agents" for what
   this does and does not promise.
-- The Google token is in a volume that **only the sync container mounts**. No
+- The mail password is in a volume that **only the sync container mounts**. No
   agent, and no other container, can read it.
 - The store **asks for a key from its first minute**. The key is made on the
   first start and handed only to the sync and the private agent.
@@ -69,17 +69,24 @@ container can read; with another card, name the preset:
 ## Mail and calendar
 
 ```bash
-./polyflow-host connect-google ~/Downloads/client_secret_….json
+./polyflow-host connect-mail --address you@example.com
+./polyflow-host connect-calendar --ics 'https://calendar.google.com/calendar/ical/…/basic.ics'
+./polyflow-host connect-calendar --caldav https://caldav.icloud.com --user you@icloud.com
 ```
 
-It asks Google to let it **read** mail and calendar and nothing else, and you
-approve that in your own browser; your password never comes near this machine.
-Making the client JSON is ten minutes in Google Cloud, once:
-[`../knowledge_sync/README.md`](../knowledge_sync/README.md), step 1. (That
-step is the one still to be removed for people who are not developers.)
+Mail is read over IMAP with an **app password**: one your provider makes for
+this app alone, that you can take back at any time. `connect-mail` asks for it
+without showing it, inside the one container that keeps it. There is no
+browser sign-in and nothing to set up with anyone first. Which providers work,
+and where each makes an app password:
+[`../knowledge_sync/README.md`](../knowledge_sync/README.md).
+
+It only ever reads: the mailbox is opened read-only and nothing is marked as
+read. That is a rule kept by this code, since an app password itself could do
+more.
 
 `./polyflow-host status` then shows the store filling in. The first pass is
-slow, because the local model reads every thread: allow hours for a few
+slow, because the local model reads every conversation: allow hours for a few
 thousand.
 
 ## Two agents, one Hermes
@@ -131,6 +138,14 @@ Both agents' configuration is written again at every start.
   plain HTTP. On a network you do not trust, bind it to an address that is
   private already, such as a Tailscale one: `POLYFLOW_AGENT_BIND=100.x.y.z`.
   `POLYFLOW_AGENT_PORT` moves the port.
+- **A watch.** `./polyflow-host pair-watch my-watch` shows the address, name
+  and token to set on it. Watches come in on port 9121 (`POLYFLOW_WATCH_PORT`),
+  not 9119: Hermes opens a plugin's socket only to someone signed in, and a
+  watch holds nothing but the token it was paired with. Behind that port,
+  [`agent/watch_door.py`](agent/watch_door.py) takes one request, the one that
+  opens the watch bridge's socket, and passes it on with the bridge's own
+  sign-in; the bridge then checks the watch's token. A watch talks to the
+  private agent.
 - **The password.** `./polyflow-host new-password` replaces it and signs
   every device out.
 - **Another Hermes.** `POLYFLOW_HERMES_IMAGE` names the image to build on. A

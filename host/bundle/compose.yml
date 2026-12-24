@@ -7,7 +7,7 @@
 #
 #   private   has no route out of this machine. The models and the store are
 #             on it and on nothing else: what they hold cannot be sent anywhere.
-#   egress    reaches the internet. The sync (to read Google), the one-off
+#   egress    reaches the internet. The sync (to read mail and calendars), the one-off
 #             model download and the sandbox are on it.
 #
 # Hermes is on both: its private agent reads the store, its cloud agent talks
@@ -15,7 +15,7 @@
 # and file tools run in the sandbox, which is not on the private network and
 # holds no key.
 #
-# The Google token lives in the `sync-state` volume, which the sync container
+# The mail password lives in the `sync-state` volume, which the sync container
 # alone mounts.
 name: polyflow-host
 
@@ -93,6 +93,7 @@ services:
       store: { condition: service_healthy }
     environment:
       SYNC_EVERY: ${POLYFLOW_SYNC_EVERY:-900}
+      SYNC_MAX: ${POLYFLOW_SYNC_MAX:-100}
     volumes:
       - sync-state:/state
       - keys:/keys:ro
@@ -184,6 +185,7 @@ services:
       - "127.0.0.1:${POLYFLOW_STORE_PORT:-1933}:1933"
       - "127.0.0.1:${POLYFLOW_MODEL_PORT:-8883}:8080"
       - "${POLYFLOW_AGENT_BIND:-0.0.0.0}:${POLYFLOW_AGENT_PORT:-9119}:9119"
+      - "${POLYFLOW_AGENT_BIND:-0.0.0.0}:${POLYFLOW_WATCH_PORT:-9121}:9121"
     restart: unless-stopped
 
 networks:
