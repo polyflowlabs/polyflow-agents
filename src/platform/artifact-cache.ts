@@ -95,7 +95,7 @@ export function ensureArtifactFile(
 
     if (!directory.exists) directory.create({ intermediates: true, idempotent: true })
 
-    file.write(bytes)
+    await file.write(bytes)
 
     return file.uri
   })().finally(() => {

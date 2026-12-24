@@ -2,12 +2,11 @@
   "expo": {
     "name": "Polyflow Agents",
     "slug": "agent-handheld",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "polyflowagents",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "ios": {
       "icon": {
         "light": "./assets/images/icon.png",
@@ -31,7 +30,6 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "usesCleartextTraffic": true,
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS"
@@ -74,7 +72,9 @@
         "expo-media-library",
         {
           "photosPermission": "Polyflow Agents uses your photo library so you can show your agent an image.",
-          "granularPermissions": ["photo"]
+          "granularPermissions": [
+            "photo"
+          ]
         }
       ],
       [
@@ -83,7 +83,18 @@
           "color": "#6d28d9"
         }
       ],
-      "expo-asset"
+      "expo-asset",
+      "expo-font",
+      "expo-sharing",
+      "expo-status-bar",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

@@ -31,7 +31,7 @@ import { shouldNotify, useNotificationPrefs } from './notification-prefs'
 
 export function useNotificationTap(backend: AgentBackend | null, agent: Agent | null): void {
   const prefs = useNotificationPrefs()
-  const appState = useRef<AppStateStatus>(AppState.currentState)
+  const appState = useRef<AppStateStatus>((AppState.currentState ?? 'unknown') as AppStateStatus)
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', next => {

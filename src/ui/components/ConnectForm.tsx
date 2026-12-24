@@ -1,6 +1,15 @@
 import { router } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  type ScrollViewInstance,
+  StyleSheet,
+  TextInput,
+  View
+} from 'react-native'
 
 import { type Discovery, discoverAgents, identitiesOrSelf } from '@/backends/discovery'
 import { HermesRest, probeScheme } from '@/backends/hermes'
@@ -60,7 +69,7 @@ export function ConnectForm({
 }) {
   const theme = useTheme()
   const addServer = useAgents(state => state.addServer)
-  const scroller = useRef<ScrollView>(null)
+  const scroller = useRef<ScrollViewInstance>(null)
 
   /**
    * Brings a field that has just taken focus to the top of what is left of the

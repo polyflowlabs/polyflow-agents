@@ -54,7 +54,7 @@ export function cacheSentImage(sessionId: string, hostName: string, sourceUri: s
 
     if (destination.exists) return destination.uri
 
-    source.copy(destination)
+    source.copySync(destination)
 
     return destination.uri
   } catch {
