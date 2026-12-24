@@ -28,7 +28,7 @@ phone app with this machine's address, port 9119, and those two.
 | `sync` | Reads a mailbox and calendars, read-only, every 15 minutes ([`../knowledge_sync`](../knowledge_sync)) | Yes, to your mail and calendar servers |
 | `agent` | Hermes, with both agents and the phone and watch plugin | Yes: the cloud agent's model, and push notifications |
 | `sandbox` | Where the cloud agent's shell, files, code and desktop run | Yes; it cannot reach the models or the store |
-| `door` | Forwards port 9119 to the agent; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |
+| `door` | Forwards port 9119 to the agent and port 9121 to its watch door; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |
 
 ## The privacy rule is the wiring
 
@@ -138,6 +138,14 @@ Both agents' configuration is written again at every start.
   plain HTTP. On a network you do not trust, bind it to an address that is
   private already, such as a Tailscale one: `POLYFLOW_AGENT_BIND=100.x.y.z`.
   `POLYFLOW_AGENT_PORT` moves the port.
+- **A watch.** `./polyflow-host pair-watch my-watch` shows the address, name
+  and token to set on it. Watches come in on port 9121 (`POLYFLOW_WATCH_PORT`),
+  not 9119: Hermes opens a plugin's socket only to someone signed in, and a
+  watch holds nothing but the token it was paired with. Behind that port,
+  [`agent/watch_door.py`](agent/watch_door.py) takes one request, the one that
+  opens the watch bridge's socket, and passes it on with the bridge's own
+  sign-in; the bridge then checks the watch's token. A watch talks to the
+  private agent.
 - **The password.** `./polyflow-host new-password` replaces it and signs
   every device out.
 - **Another Hermes.** `POLYFLOW_HERMES_IMAGE` names the image to build on. A

@@ -24,6 +24,8 @@ polyflow-host <command>
                     showing it. OpenRouter unless --url names another
                     OpenAI-compatible address.
   disconnect-cloud  forget that key
+  pair-watch <name> [label]
+                    let a watch in; shows the token it presents, once
   status            what is running, which model, and what has been synced
   connect-mail [--address you@example.com]
                     read a mailbox, with an app password it asks for unseen
@@ -107,6 +109,20 @@ connect-cloud)
     unset key
     dc restart agent >/dev/null
     echo "The cloud agent is on, with $model. It appears in the app as \"cloud\"."
+    ;;
+pair-watch)
+    need_docker
+    id="${1:?give the watch a name, for example: pair-watch my-watch}"
+    token="$(dc exec -T agent polyflow-pair "$id" "${2:-}")"
+    cat <<TEXT
+Paired "$id". On the watch, set:
+
+    address  ws://<this machine>:${POLYFLOW_WATCH_PORT:-9121}/api/plugins/polyflow_agents_push/charm/ws
+    device   $id
+    token    $token
+
+The token is shown once. The watch talks to the private agent.
+TEXT
     ;;
 disconnect-cloud)
     need_docker

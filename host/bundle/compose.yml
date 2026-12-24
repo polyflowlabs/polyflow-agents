@@ -184,6 +184,7 @@ services:
       - "127.0.0.1:${POLYFLOW_STORE_PORT:-1933}:1933"
       - "127.0.0.1:${POLYFLOW_MODEL_PORT:-8883}:8080"
       - "${POLYFLOW_AGENT_BIND:-0.0.0.0}:${POLYFLOW_AGENT_PORT:-9119}:9119"
+      - "${POLYFLOW_AGENT_BIND:-0.0.0.0}:${POLYFLOW_WATCH_PORT:-9121}:9121"
     restart: unless-stopped
 
 networks:
