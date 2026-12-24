@@ -7,7 +7,7 @@
  * repo's current plugin, so nothing about a row is taken on trust.
  */
 
-import { orderProjects, type Project } from '@/domain'
+import { isHandoffPolicy, orderProjects, type Project } from '@/domain'
 
 /** The id the plugin gives the project every profile has. */
 export const GENERAL_PROJECT_ID = 'general'
@@ -19,6 +19,8 @@ export interface ProjectRow {
   /** `""` for the default profile. */
   profile?: string
   sessionId?: string | null
+  /** `ask`, `allow` or `never`; absent where this agent has nothing to hand off to. */
+  handoff?: string
   createdAt?: number
   updatedAt?: number
 }
@@ -27,7 +29,7 @@ export interface ProjectRow {
 export function toProject(row: unknown): Project | null {
   if (typeof row !== 'object' || row === null) return null
 
-  const { id, name, sessionId, updatedAt } = row as Partial<Record<keyof ProjectRow, unknown>>
+  const { id, name, sessionId, updatedAt, handoff } = row as Partial<Record<keyof ProjectRow, unknown>>
 
   if (typeof id !== 'string' || !id) return null
 
@@ -41,7 +43,10 @@ export function toProject(row: unknown): Project | null {
     name: label || (isDefault ? 'General' : 'Untitled'),
     sessionId: typeof sessionId === 'string' && sessionId ? sessionId : null,
     updatedAt: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0,
-    isDefault
+    isDefault,
+    // Only when the host said so, and never "allow" for the default project,
+    // whatever the host said: that one always asks (§7.22).
+    ...(isHandoffPolicy(handoff) ? { handoff: isDefault && handoff === 'allow' ? ('ask' as const) : handoff } : {})
   }
 }
 

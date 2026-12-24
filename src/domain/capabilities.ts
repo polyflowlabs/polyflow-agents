@@ -47,6 +47,16 @@ export interface Capabilities {
    * projects existed. See `projectsAvailability`.
    */
   projects: boolean
+  /**
+   * Whether this backend *kind* can have a private agent hand a task to a
+   * cloud agent, with the person asked first (§7.22).
+   *
+   * Structural like `projects`, and the newest part of the same plugin. Two
+   * things then say whether a given agent can: its projects carry a `handoff`
+   * setting, and the list of waiting hand-offs answers rather than 404s. An
+   * agent where neither is true is the app as it was, with nothing said.
+   */
+  handoff: boolean
 }
 
 /** Everything off — the floor a backend builds up from. */
@@ -59,7 +69,8 @@ export const NO_CAPABILITIES: Capabilities = {
   media: { images: false, audioIn: false, audioOut: false },
   push: { register: false },
   artifacts: { store: false, share: false, apps: false },
-  projects: false
+  projects: false,
+  handoff: false
 }
 
 /**

@@ -713,4 +713,49 @@ export interface Project {
   updatedAt: number
   /** The one every agent has. It cannot be renamed or deleted. */
   isDefault: boolean
+  /**
+   * What this project's conversation may hand to the cloud agent (§7.22).
+   *
+   * Absent where no hand-off can happen: a host from before hand-offs, an
+   * agent with no cloud agent beside it, or the cloud agent itself. The
+   * setting is drawn only when this is present.
+   */
+  handoff?: HandoffPolicy
+}
+
+/**
+ * Whether a project's conversation may hand a task to the cloud agent (§7.22).
+ *
+ * `ask` shows the task and waits for an answer every time. `allow` sends
+ * without asking, and is never offered for the default project. `never`
+ * refuses without asking. Kept and enforced by the host; the phone shows it.
+ */
+export type HandoffPolicy = 'ask' | 'allow' | 'never'
+
+/**
+ * A task the private agent wants to send to the cloud agent, waiting on the
+ * person (§7.22). The turn that made it is halted until it is answered.
+ */
+export interface HandoffRequest {
+  id: string
+  sessionId: SessionId
+  /** Exactly what would be sent, and all that would be. Shown in full. */
+  text: string
+  /** The host's hash of `text`. Sent back with Allow, so the answer is about the text that was read. */
+  digest: string
+  /** Epoch ms on this phone's clock, or null when the host did not say how long is left. */
+  expiresAt: number | null
+}
+
+export type HandoffDecision = 'allow' | 'deny'
+
+/** An app the cloud agent built during a hand-off, named in the hand-off's result. */
+export interface CloudAppRef {
+  id: string
+  name: string
+  /**
+   * The host's name for the agent the app belongs to, as a notification
+   * names one (`notification-routing.ts`). Absent for this agent's own.
+   */
+  profile?: string
 }

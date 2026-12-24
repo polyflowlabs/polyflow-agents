@@ -7,7 +7,7 @@
  * names cleaned the same way, the same ceiling.
  */
 
-import { cleanProjectName, orderProjects, type Project, type SessionId } from '@/domain'
+import { cleanProjectName, isHandoffPolicy, orderProjects, type Project, type ProjectPatch } from '@/domain'
 
 export const MOCK_DEFAULT_PROJECT_ID = 'general'
 export const MOCK_MAX_PROJECTS = 50
@@ -15,7 +15,7 @@ export const MOCK_MAX_PROJECTS = 50
 export interface MockProjects {
   list(): Project[]
   create(name: string): Project
-  update(id: string, patch: { name?: string; sessionId?: SessionId | null }): Project
+  update(id: string, patch: ProjectPatch): Project
   remove(id: string): void
 }
 
@@ -24,13 +24,13 @@ export interface MockProjects {
  * talking in, so the demo shows both states: General with nothing said yet,
  * and a project that opens onto a conversation.
  */
-export function createMockProjects(options: { seed?: boolean; exampleSessionId?: SessionId | null; now?: () => number } = {}): MockProjects {
+export function createMockProjects(options: { seed?: boolean; exampleSessionId?: string | null; now?: () => number } = {}): MockProjects {
   const now = options.now ?? Date.now
   const started = now()
   let counter = 0
 
   let projects: Project[] = [
-    { id: MOCK_DEFAULT_PROJECT_ID, name: 'General', sessionId: null, updatedAt: started, isDefault: true }
+    { id: MOCK_DEFAULT_PROJECT_ID, name: 'General', sessionId: null, updatedAt: started, isDefault: true, handoff: 'ask' }
   ]
 
   if (options.seed !== false) {
@@ -39,7 +39,8 @@ export function createMockProjects(options: { seed?: boolean; exampleSessionId?:
       name: 'Homelab',
       sessionId: options.exampleSessionId ?? null,
       updatedAt: started - 60 * 60_000,
-      isDefault: false
+      isDefault: false,
+      handoff: 'ask'
     })
   }
 
@@ -74,7 +75,8 @@ export function createMockProjects(options: { seed?: boolean; exampleSessionId?:
         name,
         sessionId: null,
         updatedAt: now(),
-        isDefault: false
+        isDefault: false,
+        handoff: 'ask'
       }
 
       projects = [...projects, project]
@@ -87,10 +89,18 @@ export function createMockProjects(options: { seed?: boolean; exampleSessionId?:
 
       if (patch.name !== undefined && current.isDefault) throw new Error('The General project cannot be renamed.')
 
+      if (patch.handoff !== undefined && !isHandoffPolicy(patch.handoff)) throw new Error('A hand-off setting is ask, allow or never.')
+      // The private agent writes what is sent, and in General that may hold
+      // something private, so General always asks (§7.22).
+      if (patch.handoff === 'allow' && current.isDefault) throw new Error('The General project always asks before a hand-off.')
+
       const name = patch.name === undefined ? current.name : named(patch.name)
       const sessionId = patch.sessionId === undefined ? current.sessionId : patch.sessionId || null
       const changed = name !== current.name || sessionId !== current.sessionId
-      const next: Project = changed ? { ...current, name, sessionId, updatedAt: now() } : current
+      // Not a change to the conversation, so the project keeps its place in the list.
+      const handoff = patch.handoff ?? current.handoff
+      const moved: Project = changed ? { ...current, name, sessionId, updatedAt: now() } : current
+      const next: Project = handoff !== moved.handoff && handoff !== undefined ? { ...moved, handoff } : moved
 
       projects = projects.map(project => (project.id === id ? next : project))
 

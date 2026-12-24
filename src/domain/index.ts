@@ -1,5 +1,6 @@
 export * from './apps'
 export * from './backend'
 export * from './capabilities'
+export * from './handoff'
 export * from './models'
 export * from './projects'
