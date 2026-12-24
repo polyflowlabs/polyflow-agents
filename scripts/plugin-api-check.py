@@ -24,6 +24,14 @@ check cannot, each of which was a real failure mode rather than a hypothetical:
 5. **Thumbnails render with whatever this machine has**, and 404 cleanly with
    what it lacks — never a 500. Pillow, `pdftoppm` and a Chromium are each
    probed rather than assumed.
+7. **Apps hold to their limits.** The agent's tools register against a
+   stand-in for Hermes and answer JSON whatever they are handed; paths that
+   climb, file types off the list, files and apps over their sizes, and
+   domains that name an address, this machine or the local network are all
+   refused with nothing kept; an update is a new version whose earlier
+   files are still served; an app is listed with the artifacts as kind
+   `app`, to its own profile only; and what an app keeps is bounded per
+   value, per key count and in all (`docs/artifacts.md` §8).
 6. **Projects round-trip, per profile.** General exists without being made and
    cannot be renamed or deleted, a project's session is set and cleared, the
    list comes back in the order the app draws it, and a profile that is not a
@@ -166,11 +174,14 @@ def main() -> int:
 
         check_projects(module, client, base, Path(tmp))
 
+        check_apps(module, client, base, Path(tmp))
+
         check_standalone_send(Path(tmp))
 
     print(
         "Plugin API check passed: standalone import resolves, registration round-trips to disk, "
         "artifacts capture, serve, share and delete, projects round-trip per profile, "
+        "apps are built by the tools, held to their limits and kept per profile, "
         "and cron delivery honours the host contract."
     )
 
@@ -952,6 +963,500 @@ def check_projects(module, client, base: str, home: Path) -> None:
 
     if [row["id"] for row in client.get(url).json()["projects"]] != ["general"]:
         fail("an unreadable store should list General alone")
+
+
+def check_apps(module, client, base: str, home: Path) -> None:
+    """Apps, from the agent's tool call to the phone's routes (`docs/artifacts.md` §8)."""
+    apps = module.apps
+    artifacts = module.artifacts
+
+    # --- The tools, as Hermes would hold them -----------------------------
+    # Imported as a package, the way the plugin manager imports `adapter.py`.
+    sys.path.insert(0, str(PLUGIN.parent))
+    try:
+        tools = importlib.import_module("polyflow_agents_push.tools")
+        adapter = importlib.import_module("polyflow_agents_push.adapter")
+    finally:
+        sys.path.pop(0)
+
+    class FakeContext:
+        """`ctx.register_tool` with Hermes's own parameter names, and nothing else a plugin may call."""
+
+        def __init__(self) -> None:
+            self.tools: dict = {}
+
+        def register_tool(self, name, toolset, schema, handler, check_fn=None, requires_env=None, is_async=False,
+                          description="", emoji="", override=False):
+            self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler}
+
+    ctx = FakeContext()
+    names = tools.register_tools(ctx)
+
+    if names != ["app_create", "app_update", "app_read", "app_list", "artifact_save"]:
+        fail(f"the five tools should register, got {names!r}")
+
+    for name, entry in ctx.tools.items():
+        schema = entry["schema"]
+
+        if entry["toolset"] != "apps":
+            fail(f"{name} should be in the `apps` toolset, got {entry['toolset']!r}")
+        if schema.get("name") != name or not isinstance(schema.get("parameters"), dict) or schema["parameters"].get("type") != "object":
+            fail(f"{name}: Hermes refuses a schema whose parameters are not an object")
+        if len(schema.get("description") or "") < 40:
+            fail(f"{name}: a model cannot use a tool it is not told about")
+
+    for told in ("window.polyflow", "NO network access", "domains", "may refuse", "polyflow.storage", "polyflow.ask"):
+        if told not in ctx.tools["app_create"]["schema"]["description"]:
+            fail(f"app_create must tell the model about {told!r}")
+
+    # An older Hermes has no `register_tool`; the rest of the plugin must load.
+    class OldContext:
+        def register_hook(self, *_args, **_kwargs) -> None:
+            return None
+
+        def register_platform(self, **_kwargs) -> None:
+            raise ImportError("no gateway in this process")
+
+    try:
+        adapter.register(OldContext())
+    except Exception as exc:
+        fail(f"a Hermes without register_tool should still load the plugin, got {exc!r}")
+
+    # A name already taken costs that tool, not the rest.
+    class PickyContext(FakeContext):
+        def register_tool(self, name, *args, **kwargs):
+            if name == "app_list":
+                raise RuntimeError("taken")
+            super().register_tool(name, *args, **kwargs)
+
+    quiet = tools.logger.disabled
+    tools.logger.disabled = True
+
+    try:
+        if tools.register_tools(PickyContext()) != ["app_create", "app_update", "app_read", "artifact_save"]:
+            fail("one tool failing to register should not cost the others")
+    finally:
+        tools.logger.disabled = quiet
+
+    # The profile a tool call runs under is a ContextVar in Hermes; here it is
+    # stubbed, and pushes are collected instead of sent.
+    firing = {"profile": "default"}
+    sent: list = []
+    tools.devices.current_profile_name = lambda: firing["profile"]
+    tools.push.notify = lambda **kwargs: sent.append(kwargs)
+
+    def call(name: str, args, **kwargs) -> dict:
+        answer = ctx.tools[name]["handler"](args, task_id="t1", session_id=SESSION, user_task="build it", **kwargs)
+
+        if not isinstance(answer, str):
+            fail(f"{name} must answer a string, got {type(answer).__name__}")
+
+        return json.loads(answer)
+
+    page = "<!doctype html><html><head><title>Counter</title></head><body><script src=\"app.js\"></script></body></html>"
+    made = call(
+        "app_create",
+        {
+            "name": "Counter",
+            "description": "Counts taps.",
+            "files": {"index.html": page, "app.js": "let n = 0", "img/dot.png": PNG_B64},
+            "domains": ["API.Example.com", "*.example.org", "api.example.com"],
+        },
+    )
+
+    if not made.get("ok") or made.get("version") != 1 or not made.get("id"):
+        fail(f"app_create should answer the id and version 1, got {made!r}")
+    if made["domains"] != ["api.example.com", "*.example.org"]:
+        fail(f"domains should be lowercased and without repeats, got {made['domains']!r}")
+    if made["files"] != ["app.js", "img/dot.png", "index.html"] or made["entry"] != "index.html":
+        fail(f"the files and the default entry should come back, got {made!r}")
+    if len(sent) != 1 or sent[0]["data"].get("artifactId") != made["id"] or sent[0]["kind"] != "artifacts":
+        fail(f"a new app should push once, naming its artifact, got {sent!r}")
+
+    app_id = made["id"]
+
+    # The model's other spellings of the arguments: the whole call as a JSON
+    # string, and `files` as a string or a list.
+    for spelled in (
+        json.dumps({"name": "Spelled", "files": {"index.html": page}}),
+        {"name": "Spelled", "files": json.dumps({"index.html": page})},
+        {"name": "Spelled", "files": [{"path": "index.html", "content": page}]},
+    ):
+        answer = call("app_create", spelled)
+
+        if not answer.get("ok"):
+            fail(f"a differently spelled call should still make an app, got {answer!r}")
+
+        apps.delete(answer["id"])
+
+    # --- What is refused, with nothing kept -------------------------------
+    before = len(artifacts.list_rows(kind="app", limit=200)[0])
+    refused_files = {
+        "a path that climbs": {"../index.html": page},
+        "a path that climbs from inside": {"index.html": page, "a/../../b.js": "x"},
+        "an absolute path": {"/etc/index.html": page},
+        "a URL for a path": {"index.html": page, "https://evil.example/x.js": "x"},
+        "a backslash": {"index.html": page, "a\\b.js": "x"},
+        "a control character": {"index.html": page, "a\nb.js": "x"},
+        "a NUL": {"index.html": page, "a\x00.js": "x"},
+        "a hidden file": {"index.html": page, ".env.json": "{}"},
+        "a file type off the list": {"index.html": page, "run.sh": "#!/bin/sh"},
+        "a file with no extension": {"index.html": page, "Makefile": "all:"},
+        "a server-side type": {"index.html": page, "x.php": "<?php"},
+        "an empty path part": {"index.html": page, "a//b.js": "x"},
+        "a path too deep": {"index.html": page, "a/b/c/d/e/f/g.js": "x"},
+        "a path too long": {"index.html": page, ("a" * 120) + ".js": "x"},
+        "two names differing by case": {"index.html": page, "App.js": "x", "app.js": "y"},
+        "a file that is also a folder": {"index.html": page, "a.js": "x", "a.js/b.js": "y"},
+        "an empty file": {"index.html": page, "a.js": ""},
+        "a binary file that is not base64": {"index.html": page, "a.png": "not base64 at all!"},
+        "content that is not a string": {"index.html": page, "a.json": {"x": 1}},
+        "one file over the limit": {"index.html": page, "big.js": "x" * (apps.MAX_FILE_BYTES + 1)},
+        "an app over the limit": {"index.html": page, **{f"f{i}.js": "x" * (apps.MAX_FILE_BYTES - 1) for i in range(5)}},
+        "too many files": {"index.html": page, **{f"f{i}.js": "x" for i in range(apps.MAX_FILES)}},
+        "no entry page": {"app.js": "x"},
+        "no files": {},
+    }
+
+    for what, files in refused_files.items():
+        answer = call("app_create", {"name": "Bad", "files": files})
+
+        if "error" not in answer:
+            fail(f"{what} should be refused, got {answer!r}")
+
+    if "error" not in call("app_create", {"name": "Bad", "files": {"index.html": page, "main.js": "x"}, "entry": "main.js"}):
+        fail("an entry that is not a page should be refused")
+    if "error" not in call("app_create", {"name": "Bad", "files": {"index.html": page}, "entry": "other.html"}):
+        fail("an entry that is not among the files should be refused")
+    if "error" not in call("app_create", {"name": "", "files": {"index.html": page}}):
+        fail("an app with no name should be refused")
+    if "error" not in call("app_create", {"name": "x" * 61, "files": {"index.html": page}}):
+        fail("a name over 60 characters should be refused")
+
+    refused_domains = [
+        "localhost", "LOCALHOST", "app.localhost", "printer.local", "nas.lan", "host.docker.internal", "router.home",
+        "box.home.arpa", "machine.tailnet-1234.ts.net", "x.internal", "intranet", "model", "store", "sandbox",
+        "127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "0.0.0.0", "2130706433", "0x7f.0.0.1", "0177.0.0.1",
+        "1.1", "[::1]", "::1", "[fe80::1]", "fd00::1",
+        "https://api.example.com", "api.example.com/path", "api.example.com:8443", "user@example.com",
+        "example.com@evil.com", "api.example.com.", ".example.com", "*.com", "*", "*.*.example.com", "a.*.example.com",
+        "exa mple.com", "example..com", "-a.example.com", "a-.example.com", "bücher.example", "exam\nple.com", "",
+        "a" * 64 + ".example.com", "example.c", 7, None, ["example.com"],
+    ]
+
+    for domain in refused_domains:
+        answer = call("app_create", {"name": "Bad", "files": {"index.html": page}, "domains": [domain]})
+
+        if "error" not in answer:
+            fail(f"the domain {domain!r} should be refused, got {answer!r}")
+
+    if "error" not in call("app_create", {"name": "Bad", "files": {"index.html": page}, "domains": [f"a{i}.example.com" for i in range(11)]}):
+        fail("more than ten domains should be refused")
+
+    for domain in ("api.example.com", "*.example.co.uk", "xn--bcher-kva.de", "a-b.c-d.io", "x.xn--p1ai"):
+        if apps.clean_domain(domain) != domain:
+            fail(f"{domain!r} is an ordinary public name and should pass")
+
+    if len(artifacts.list_rows(kind="app", limit=200)[0]) != before:
+        fail("a refused app left a row behind")
+
+    leftovers = [path.name for path in apps.apps_dir().iterdir() if path.name != app_id]
+
+    if leftovers:
+        fail(f"a refused app left files behind: {leftovers!r}")
+
+    # --- Reading, updating, versions --------------------------------------
+    listing = call("app_read", {"id": app_id})
+
+    if [item["path"] for item in listing["files"]] != ["app.js", "img/dot.png", "index.html"] or listing["version"] != 1:
+        fail(f"app_read should list the files with their sizes and hashes, got {listing!r}")
+    if call("app_read", {"id": app_id, "path": "app.js"}).get("content") != "let n = 0":
+        fail("app_read should hand back a text file as it was written")
+
+    picture = call("app_read", {"id": app_id, "path": "img/dot.png"})
+
+    if picture.get("encoding") != "base64" or picture.get("content") != PNG_B64:
+        fail("app_read should hand back a binary file as base64")
+    if "error" not in call("app_read", {"id": app_id, "path": "../artifacts.db"}) or "error" not in call("app_read", {"id": app_id, "path": "nope.js"}):
+        fail("app_read must refuse a path that is not one of the app's files")
+    if "error" not in call("app_read", {"id": "0" * 24}) or "error" not in call("app_read", {"id": "../../etc"}):
+        fail("an unknown id should be an error, not a crash")
+
+    sent.clear()
+    same = call("app_update", {"id": app_id, "files": {"app.js": "let n = 0"}})
+
+    if same.get("version") != 1 or sent:
+        fail(f"an update that changes nothing is not a new version, got {same!r}")
+
+    updated = call("app_update", {"id": app_id, "files": {"app.js": "let n = 1", "img/dot.png": None, "style.css": "body{}"}, "domains": []})
+
+    if updated.get("version") != 2 or updated["files"] != ["app.js", "index.html", "style.css"] or updated["domains"] != []:
+        fail(f"an update should write, remove and keep files and bump the version, got {updated!r}")
+    if len(sent) != 1 or sent[0]["data"].get("tool") != "app_update":
+        fail("a new version should push once")
+
+    for what, change in {
+        "removing a file that is not there": {"files": {"nope.js": None}},
+        "removing the entry page": {"files": {"index.html": None}},
+        "a path that climbs": {"files": {"../x.js": "x"}},
+        "a private domain": {"domains": ["nas.local"]},
+        "an empty name": {"name": "  "},
+    }.items():
+        if "error" not in call("app_update", {"id": app_id, **change}):
+            fail(f"{what} should be refused on update")
+
+    if call("app_read", {"id": app_id})["version"] != 2:
+        fail("a refused update must not make a version")
+
+    renamed = call("app_update", {"id": app_id, "name": "Tap counter"})
+
+    if renamed.get("version") != 3 or renamed.get("name") != "Tap counter":
+        fail(f"a rename is a new version under the new name, got {renamed!r}")
+
+    listed = call("app_list", {})
+
+    if [row["id"] for row in listed["apps"]] != [app_id] or listed["apps"][0]["name"] != "Tap counter" or listed["apps"][0]["version"] != 3:
+        fail(f"app_list should name the one app at its current version, got {listed!r}")
+
+    # --- Another profile's agent sees none of it --------------------------
+    firing["profile"] = "cloud"
+
+    if call("app_list", {}) != {"apps": []}:
+        fail("one profile's agent must not see another's apps")
+    for name in ("app_read", "app_update"):
+        if "error" not in call(name, {"id": app_id, "name": "Mine now"}):
+            fail(f"{name} must not reach another profile's app")
+
+    cloud_made = call("app_create", {"name": "Cloud app", "files": {"index.html": page}})
+    cloud_id = cloud_made["id"]
+    firing["profile"] = "default"
+
+    if [row["id"] for row in call("app_list", {})["apps"]] != [app_id]:
+        fail("the default profile should not list the cloud profile's app")
+
+    # --- artifact_save: content, no path ----------------------------------
+    sent.clear()
+    saved = call("artifact_save", {"name": "trip-plan.md", "content": "# Lisbon in May\n\nThree days."})
+
+    if not saved.get("ok") or saved.get("title") != "Lisbon in May" or saved.get("version") != 1:
+        fail(f"artifact_save should store the content and title it from its heading, got {saved!r}")
+
+    row = artifacts.get(saved["id"])
+
+    if row is None or row["kind"] != "document" or row["tool"] != "artifact_save" or row["session_id"] != SESSION or row["source_path"] is not None:
+        fail(f"a saved file should be an ordinary artifact of its session with no path, got {row!r}")
+    if artifacts.file_path(row).read_bytes() != b"# Lisbon in May\n\nThree days.":
+        fail("the saved bytes are not what was passed")
+    if len(sent) != 1 or sent[0]["data"].get("artifactId") != saved["id"]:
+        fail("a saved file should push once, naming its artifact")
+
+    again = call("artifact_save", {"name": "trip-plan.md", "content": "# Lisbon in June\n\nFour days."})
+
+    if again.get("id") != saved["id"] or again.get("version") != 2:
+        fail(f"saving the same name again in one conversation is a new version of it, got {again!r}")
+
+    image = call("artifact_save", {"name": "dot.png", "content": PNG_B64, "encoding": "base64"})
+
+    if artifacts.get(image["id"])["kind"] != "image":
+        fail("a base64 picture should be stored as an image")
+    for what, args in {
+        "no content": {"name": "a.md", "content": ""},
+        "no name": {"name": " ", "content": "x"},
+        "bad base64": {"name": "a.png", "content": "!!!", "encoding": "base64"},
+        "arguments that are not an object": "[1, 2]",
+    }.items():
+        if "error" not in call("artifact_save", args):
+            fail(f"artifact_save with {what} should be an error")
+
+    # --- The routes the phone uses ----------------------------------------
+    listed_rows = client.get(f"{base}/artifacts?kind=app").json()["artifacts"]
+
+    if [row["id"] for row in listed_rows] != [app_id] or listed_rows[0]["kind"] != "app" or listed_rows[0]["title"] != "Tap counter":
+        fail(f"an app should be in the artifacts list as kind `app`, under its name, got {listed_rows!r}")
+    if listed_rows[0]["version"] != 3 or listed_rows[0]["sessionId"] != SESSION or listed_rows[0]["sourcePath"] is not None:
+        fail(f"the app's row should carry its version and the conversation that made it, got {listed_rows[0]!r}")
+    if [row["id"] for row in client.get(f"{base}/artifacts?kind=app&profile=cloud").json()["artifacts"]] != [cloud_id]:
+        fail("the cloud profile's list should hold its own app and not the default profile's")
+    if app_id not in [row["id"] for row in client.get(f"{base}/artifacts").json()["artifacts"]]:
+        fail("the unfiltered list should include the app")
+    if saved["id"] not in [row["id"] for row in client.get(f"{base}/artifacts?profile=cloud").json()["artifacts"]]:
+        fail("ordinary artifacts are listed whatever the profile, as before")
+    if client.get(f"{base}/artifacts/{app_id}/thumbnail").status_code != 404:
+        fail("an app has no host thumbnail")
+
+    manifest = client.get(f"{base}/apps/{app_id}")
+
+    if manifest.status_code != 200:
+        fail(f"the manifest route should answer, got {manifest.status_code} {manifest.text}")
+
+    manifest = manifest.json()
+
+    if set(manifest) != {"id", "name", "description", "entry", "files", "domains", "version", "profile", "createdAt", "updatedAt"}:
+        fail(f"the manifest has the wrong keys: {sorted(manifest)!r}")
+    if manifest["profile"] != "default" or manifest["version"] != 3 or manifest["entry"] != "index.html":
+        fail(f"the manifest should name its profile, version and entry, got {manifest!r}")
+
+    import hashlib
+
+    for item in manifest["files"]:
+        served = client.get(f"{base}/apps/{app_id}/files/{item['path']}?v=3")
+
+        if served.status_code != 200 or hashlib.sha256(served.content).hexdigest() != item["sha256"] or len(served.content) != item["size"]:
+            fail(f"{item['path']} should be served with the bytes its hash names")
+        if "sandbox" not in served.headers.get("content-security-policy", "") or served.headers.get("x-content-type-options") != "nosniff":
+            fail("an app's file must be served under a policy that runs nothing on the host's own address")
+        if "attachment" not in served.headers.get("content-disposition", ""):
+            fail("an app's file must be served as a download, never as a page of this host")
+
+    if client.get(f"{base}/apps/{app_id}/files/index.html").headers["content-type"].split(";")[0] != "text/html":
+        fail("a page should be served as text/html")
+
+    # Earlier versions are still whole: version 1 had the picture and the old script.
+    first = client.get(f"{base}/apps/{app_id}?v=1").json()
+
+    if [item["path"] for item in first["files"]] != ["app.js", "img/dot.png", "index.html"] or first["version"] != 1 or first["name"] != "Counter":
+        fail(f"version 1's manifest should be as it was, got {first!r}")
+    if client.get(f"{base}/apps/{app_id}/files/app.js?v=1").content != b"let n = 0":
+        fail("version 1's script should still be served")
+    if client.get(f"{base}/apps/{app_id}/files/app.js").content != b"let n = 1":
+        fail("without ?v the current file is served")
+    if client.get(f"{base}/apps/{app_id}/files/img/dot.png?v=3").status_code != 404:
+        fail("a file removed in a later version is not part of that version")
+    if client.get(f"{base}/apps/{app_id}?v=9").status_code != 404:
+        fail("a version that never was is a 404")
+
+    for path in ("../artifacts.db", "..%2F..%2Fdevices.json", "%2e%2e/%2e%2e/devices.json", "/etc/passwd", "nope.js", "index.html/x"):
+        status = client.get(f"{base}/apps/{app_id}/files/{path}").status_code
+
+        if status not in (400, 404):
+            fail(f"the file route must refuse {path!r}, got {status}")
+
+    # Another profile, an unknown id, and an artifact that is not an app.
+    for url in (
+        f"{base}/apps/{app_id}?profile=cloud",
+        f"{base}/apps/{app_id}/files/index.html?profile=cloud",
+        f"{base}/apps/{app_id}/data?profile=cloud",
+        f"{base}/apps/{cloud_id}",
+        f"{base}/apps/{'0' * 24}",
+        f"{base}/apps/{saved['id']}",
+        f"{base}/apps/{saved['id']}/data",
+    ):
+        if client.get(url).status_code != 404:
+            fail(f"{url} should be a 404")
+
+    if client.get(f"{base}/apps/{app_id}?profile=../x").status_code != 400:
+        fail("a profile that is not a profile name is a bad request")
+    if [row["id"] for row in client.get(f"{base}/apps").json()["apps"]] != [app_id]:
+        fail("GET /apps lists this profile's apps")
+    if [row["id"] for row in client.get(f"{base}/apps?profile=cloud").json()["apps"]] != [cloud_id]:
+        fail("GET /apps?profile=cloud lists the cloud profile's apps")
+
+    # --- What an app keeps -------------------------------------------------
+    data = f"{base}/apps/{app_id}/data"
+
+    if client.get(data).json() != {"keys": []} or client.get(f"{data}/count").status_code != 404:
+        fail("a new app keeps nothing")
+
+    for value in (7, "seven", None, True, [1, {"a": None}], {"nested": {"deep": [1.5]}}, ""):
+        if client.put(f"{data}/count", json={"value": value}).status_code != 200:
+            fail(f"a JSON value should be kept: {value!r}")
+        if client.get(f"{data}/count").json() != {"value": value}:
+            fail(f"the value should come back as it went in: {value!r}")
+
+    client.put(f"{data}/b:second.key-1", json={"value": 1})
+
+    if client.get(data).json() != {"keys": ["b:second.key-1", "count"]}:
+        fail("the keys should be listed in order")
+    if client.put(f"{data}/count", json={"nothing": 1}).status_code != 400 or client.put(f"{data}/count", content=b"not json").status_code != 400:
+        fail("a body without a value is a bad request")
+
+    for key in ("a b", "a%2Fb", "k" * 129, "ключ", "a$b"):
+        if client.put(f"{data}/{key}", json={"value": 1}).status_code not in (400, 404):
+            fail(f"the key {key!r} should be refused")
+
+    if client.put(f"{data}/big", json={"value": "x" * apps.MAX_DATA_VALUE_BYTES}).status_code != 413:
+        fail("a value over 64 KB should be refused with 413")
+    if client.put(f"{data}/big", json={"value": "x" * (apps.MAX_DATA_VALUE_BYTES - 2)}).status_code != 200:
+        fail("a value of exactly 64 KB with its quotes should be kept")
+    if client.put(f"{data}/huge", content=b'{"value": "' + b"x" * (apps.MAX_DATA_VALUE_BYTES * 3) + b'"}').status_code != 413:
+        fail("a far larger body should be refused before it is parsed")
+
+    removed = client.delete(f"{data}/big").json()
+
+    if removed != {"ok": True, "removed": True} or client.delete(f"{data}/big").json() != {"ok": True, "removed": False}:
+        fail("delete should say whether the key was there")
+
+    # The whole of one app: sixteen full values are 1 MB to the byte, so with
+    # the two small keys already there fifteen fit and the next does not.
+    full = "x" * (apps.MAX_DATA_VALUE_BYTES - 2)
+    statuses = [client.put(f"{data}/fill{i}", json={"value": full}).status_code for i in range(17)]
+
+    if statuses.count(200) != 15 or statuses[-1] != 413:
+        fail(f"an app's data should stop at 1 MB in all, got {statuses!r}")
+    if client.put(f"{data}/fill0", json={"value": "small"}).status_code != 200:
+        fail("replacing a large value with a small one must be allowed at the limit")
+
+    for i in range(17):
+        client.delete(f"{data}/fill{i}")
+
+    have = len(client.get(data).json()["keys"])
+    statuses = [client.put(f"{data}/k{i}", json={"value": i}).status_code for i in range(apps.MAX_DATA_KEYS - have + 1)]
+
+    if statuses.count(200) != apps.MAX_DATA_KEYS - have or statuses[-1] != 413:
+        fail("an app may keep 200 keys and no more")
+    if client.put(f"{data}/k0", json={"value": "again"}).status_code != 200:
+        fail("writing a key that exists is allowed at the key limit")
+
+    # Never shared: the other app, in the other profile, has none of it.
+    if client.get(f"{base}/apps/{cloud_id}/data?profile=cloud").json() != {"keys": []}:
+        fail("one app's data must not show under another app")
+
+    client.put(f"{base}/apps/{cloud_id}/data/count?profile=cloud", json={"value": "cloud"})
+
+    if client.get(f"{data}/count").json() != {"value": ""}:
+        fail("two apps' keys of one name must stay apart")
+
+    # --- Kept versions are bounded, and their files go with them ----------
+    for i in range(artifacts.MAX_ARCHIVED_VERSIONS + 3):
+        call("app_update", {"id": app_id, "files": {"app.js": f"let n = {100 + i}"}})
+
+    kept_versions = client.get(f"{base}/artifacts/{app_id}/versions").json()["versions"]
+
+    if len(kept_versions) != artifacts.MAX_ARCHIVED_VERSIONS:
+        fail(f"an app keeps at most {artifacts.MAX_ARCHIVED_VERSIONS} earlier versions, got {len(kept_versions)}")
+    if client.get(f"{base}/apps/{app_id}?v=1").status_code != 404:
+        fail("a version past the bound is let go")
+
+    blobs = {path.name for path in (apps.apps_dir() / app_id).iterdir()}
+    named = set()
+
+    for version in [None, *[row["version"] for row in kept_versions]]:
+        suffix = "" if version is None else f"?v={version}"
+        named.update(item["sha256"] for item in client.get(f"{base}/apps/{app_id}{suffix}").json()["files"])
+
+    if blobs != named:
+        fail(f"the files on disk should be exactly those a kept version names: {len(blobs)} on disk, {len(named)} named")
+
+    # --- Delete takes everything ------------------------------------------
+    if client.delete(f"{base}/artifacts/{app_id}").status_code != 200:
+        fail("an app is deleted through the artifact route")
+    if (apps.apps_dir() / app_id).exists():
+        fail("deleting an app left its files")
+    if client.get(f"{base}/apps/{app_id}").status_code != 404 or client.get(data).status_code != 404:
+        fail("a deleted app should be gone from every route")
+
+    conn = sqlite3.connect(str(artifacts.db_path()))
+
+    try:
+        if conn.execute("SELECT COUNT(*) FROM app_data WHERE app_id = ?", (app_id,)).fetchone()[0] != 0:
+            fail("deleting an app left its data")
+        if conn.execute("SELECT COUNT(*) FROM app_data WHERE app_id = ?", (cloud_id,)).fetchone()[0] != 1:
+            fail("deleting one app took another's data")
+    finally:
+        conn.close()
+
+    if client.delete(f"{base}/artifacts/{saved['id']}").status_code != 200 or client.delete(f"{base}/artifacts/{saved['id']}").status_code != 404:
+        fail("an ordinary artifact still deletes once, as before")
 
 
 def check_standalone_send(home: Path) -> None:

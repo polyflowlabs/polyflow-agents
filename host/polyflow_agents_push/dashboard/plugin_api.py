@@ -41,6 +41,7 @@ import asyncio
 import base64
 import importlib
 import importlib.util
+import json
 import logging
 import sys
 from pathlib import Path
@@ -98,6 +99,7 @@ def _sibling(name: str) -> Any:
 devices = _sibling("devices")
 push = _sibling("push")
 artifacts = _sibling("artifacts")
+apps = _sibling("apps")
 projects = _sibling("projects")
 thumbnails = _sibling("thumbnails")
 charm_bridge = _sibling("charm.bridge")
@@ -303,12 +305,20 @@ async def list_artifacts(
     kind: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    profile: str | None = None,
 ) -> Dict[str, Any]:
-    """Newest first. `session` is the *stored* id the app opens a chat by."""
+    """Newest first. `session` is the *stored* id the app opens a chat by.
+
+    `profile` is the one the phone names on every request. It only decides
+    which apps are listed — an app opens under the agent that built it and
+    no other (`apps.py`) — and every other artifact is listed as before.
+    """
     if kind is not None and kind not in _ARTIFACT_KINDS:
         raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(_ARTIFACT_KINDS)}")
 
-    rows, total = artifacts.list_rows(session_id=session or None, kind=kind, limit=limit, offset=offset)
+    rows, total = artifacts.list_rows(
+        session_id=session or None, kind=kind, limit=limit, offset=offset, profile=_app_profile(profile)
+    )
     share_base = _route_prefix(request, "/artifacts")
 
     return {"artifacts": [artifacts.to_public(row, share_base) for row in rows], "total": total}
@@ -346,6 +356,12 @@ async def artifact_thumbnail(artifact_id: str, v: int | None = None) -> FileResp
     kept version, rendered and cached on its own.
     """
     row = _version_or_404(artifact_id, v)
+
+    # An app's bytes are its manifest, and a picture of JSON is not a picture
+    # of the app. The phone draws its own tile for one.
+    if row.get("kind") == "app":
+        raise HTTPException(status_code=404, detail="no thumbnail for an app")
+
     path = await asyncio.to_thread(thumbnails.ensure, row)
 
     if path is None:
@@ -436,7 +452,9 @@ async def retitle_artifact(artifact_id: str, body: dict, request: Request) -> Di
 
 @router.delete("/artifacts/{artifact_id}")
 async def delete_artifact(artifact_id: str) -> Dict[str, Any]:
-    if not artifacts.delete(artifact_id):
+    # Through `apps`, which removes an app's files and what it kept along
+    # with the row; for any other artifact it is the same delete as before.
+    if not apps.delete(artifact_id):
         raise HTTPException(status_code=404, detail="artifact not found")
 
     return {"ok": True}
@@ -492,6 +510,118 @@ async def open_share(token: str, download: bool = False) -> FileResponse:
         raise HTTPException(status_code=404, detail="no such share")
 
     return _serve(row, download=download)
+
+
+# ---------------------------------------------------------------------------
+# Apps — small pages the agent builds and the phone runs (`apps.py`,
+# `docs/artifacts.md` §8).
+#
+# The agent makes them through its tools; these routes are how the phone
+# fetches one and keeps its data. An app's own page never calls them: it runs
+# in a web view with no way to this host, and the phone asks on its behalf
+# over the connection it already has. Each app belongs to the profile whose
+# agent built it, named by `?profile=` like everywhere else, and a request
+# under another profile finds nothing.
+#
+# There is no route for an app to ask the agent something. The phone does
+# that through an ordinary session, so it passes every gate a conversation
+# does and nothing here can start a turn.
+# ---------------------------------------------------------------------------
+
+
+def _app_profile(query: str | None) -> str:
+    try:
+        return apps.normalize_profile(query)
+    except apps.AppError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+
+def _app_call(function: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run one store call, turning its refusals into the HTTP answers they name."""
+    try:
+        return function(*args, **kwargs)
+    except apps.AppError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@router.get("/apps")
+async def list_apps(profile: str | None = None) -> Dict[str, Any]:
+    """This profile's apps, newest first, without their file lists."""
+    return {"apps": _app_call(apps.list_apps, _app_profile(profile))}
+
+
+@router.get("/apps/{app_id}")
+async def app_manifest(app_id: str, v: int | None = None, profile: str | None = None) -> Dict[str, Any]:
+    """The manifest: name, entry, files with their sizes and hashes, and the domains asked for. `?v=` for a kept version."""
+    return _app_call(apps.manifest, app_id, _app_profile(profile), v)
+
+
+@router.get("/apps/{app_id}/files/{path:path}")
+async def app_file(app_id: str, path: str, v: int | None = None, profile: str | None = None) -> FileResponse:
+    """One file of the app, as that version had it.
+
+    Only ever fetched by the phone, which checks the hash and loads the file
+    from its own disk. It is still agent-written HTML served from the
+    host's own address, so it is sent as a download under a policy that runs
+    nothing: opened in a browser signed in to this host, it must not be able
+    to act as that person.
+    """
+    target, item, mime = _app_call(apps.file_entry, app_id, _app_profile(profile), path, v)
+
+    return FileResponse(
+        path=str(target),
+        media_type=mime,
+        filename=path.rsplit("/", 1)[-1],
+        content_disposition_type="attachment",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+            # A path and version always name the same bytes.
+            "Cache-Control": "private, max-age=86400",
+            "ETag": f'"{item["sha256"]}"',
+        },
+    )
+
+
+@router.get("/apps/{app_id}/data")
+async def app_data_keys(app_id: str, profile: str | None = None) -> Dict[str, Any]:
+    """The keys this app has kept."""
+    return {"keys": _app_call(apps.data_keys, app_id, _app_profile(profile))}
+
+
+@router.get("/apps/{app_id}/data/{key}")
+async def app_data_get(app_id: str, key: str, profile: str | None = None) -> Dict[str, Any]:
+    """`{value}`; 404 when the key holds nothing."""
+    return {"value": _app_call(apps.data_get, app_id, _app_profile(profile), key)}
+
+
+@router.put("/apps/{app_id}/data/{key}")
+async def app_data_put(app_id: str, key: str, request: Request, profile: str | None = None) -> Dict[str, Any]:
+    """Keep `{value}` — any JSON — under the key. 413 past the limits (`apps.py`)."""
+    scope = _app_profile(profile)
+    raw = await request.body()
+
+    # Refused before it is parsed: the largest value plus its wrapper.
+    if len(raw) > apps.MAX_DATA_VALUE_BYTES + 1024:
+        raise HTTPException(status_code=413, detail="the value is too large")
+
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="expected a JSON object")
+
+    if not isinstance(body, dict) or "value" not in body:
+        raise HTTPException(status_code=400, detail="value is required")
+
+    _app_call(apps.data_put, app_id, scope, key, body["value"])
+
+    return {"ok": True}
+
+
+@router.delete("/apps/{app_id}/data/{key}")
+async def app_data_delete(app_id: str, key: str, profile: str | None = None) -> Dict[str, Any]:
+    """Forget one key. `ok` either way; `removed` says whether it was there."""
+    return {"ok": True, "removed": _app_call(apps.data_delete, app_id, _app_profile(profile), key)}
 
 
 # ---------------------------------------------------------------------------
