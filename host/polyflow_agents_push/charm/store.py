@@ -265,3 +265,21 @@ def save_session(conversation: str, session_id: str) -> None:
         data = load_sessions()
         data[conversation] = session_id
         write_json_atomic(sessions_path(), data, mode=0o600)
+
+
+def context_path() -> Path:
+    return root() / "context.json"
+
+
+def load_context() -> Dict[str, Dict[str, Any]]:
+    """Conversation name → what context.py keeps about it."""
+    data = read_json(context_path(), {})
+
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def save_context(conversation: str, kept: Dict[str, Any]) -> None:
+    with locked("context"):
+        data = load_context()
+        data[conversation] = kept
+        write_json_atomic(context_path(), data, mode=0o600)
