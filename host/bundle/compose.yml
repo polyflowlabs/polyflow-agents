@@ -105,6 +105,9 @@ services:
     volumes:
       - sync-state:/state
       - keys:/keys:ro
+      # Every time every event is held, as rows: what the private agent's
+      # calendar tool reads. Written here, read-only in the agent.
+      - agenda:/agenda
     networks: [private, egress]
     restart: unless-stopped
 
@@ -120,6 +123,8 @@ services:
     depends_on:
       store: { condition: service_healthy }
       sandbox: { condition: service_started }
+      # So the agenda volume is first mounted by the sync, which owns it.
+      sync: { condition: service_started }
     environment:
       # Nothing is downloaded into Hermes after the image is built.
       HERMES_DISABLE_LAZY_INSTALLS: "1"
@@ -130,6 +135,7 @@ services:
       - sandbox-auth:/sandbox-auth
       - models:/models:ro
       - keys:/keys:ro
+      - agenda:/agenda:ro
     networks: [private, egress]
     restart: unless-stopped
     healthcheck:
@@ -207,6 +213,7 @@ volumes:
   store-data:
   keys:
   sync-state:
+  agenda:
   agent-data:
   login:
   cloud:

@@ -705,6 +705,111 @@ def render_event(event: Dict[str, Any], calendar: str, first: dt.datetime, last:
     return uri, "\n".join(lines) + "\n", f"{start:%Y-%m-%d}"
 
 
+# ── The agenda ──────────────────────────────────────────────────────────────
+#
+# The store is searched by meaning, which is the wrong way to ask "what is on
+# Thursday": a search returns the events that sound most like the question,
+# not the ones on that day, and a repeating event is one document however
+# often it is held. So beside the documents, each run writes every time every
+# event is held in the window as plain rows, for the agent's calendar tool to
+# pick from by date (`polyflow_agents_push/agenda.py`).
+
+# No calendar holds one event this often in four months; a rule that does is
+# cut here and not allowed to fill the file.
+AGENDA_TIMES = 400
+
+
+def agenda_path() -> Optional[Path]:
+    """Where the agenda is written, or None where nothing reads one."""
+    value = os.environ.get("KNOWLEDGE_SYNC_AGENDA", "").strip()
+
+    return Path(value) if value else None
+
+
+def _agenda_row(event: Dict[str, Any], calendar: str, start: dt.datetime, finish: Optional[dt.datetime], all_day: bool, zone: str) -> Dict[str, Any]:
+    row: Dict[str, Any] = {"date": f"{start:%Y-%m-%d}", "title": _unescape(_first(event, "SUMMARY")[1]) or "(no title)", "calendar": calendar}
+
+    if all_day:
+        row["allDay"] = True
+        # An all-day event ends on the morning after its last day.
+        last_day = finish - dt.timedelta(days=1) if finish and finish > start else start
+        if last_day > start:
+            row["endDate"] = f"{last_day:%Y-%m-%d}"
+    else:
+        row["start"] = f"{start:%H:%M}"
+        if finish and finish > start:
+            row["end"] = f"{finish:%H:%M}"
+            if finish.date() != start.date():
+                row["endDate"] = f"{finish:%Y-%m-%d}"
+        if zone:
+            row["zone"] = zone
+
+    if _first(event, "LOCATION")[1]:
+        row["where"] = tidy(_unescape(_first(event, "LOCATION")[1]), 200)
+    if _first(event, "STATUS")[1].upper() == "TENTATIVE":
+        row["tentative"] = True
+
+    return row
+
+
+def agenda_rows(events: List[Dict[str, Any]], calendar: str, first: dt.datetime, last: dt.datetime) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """`(rows, unread)`: every time each event is held between `first` and
+    `last`, and the repeating events whose rule could not be worked out."""
+    rows: List[Dict[str, Any]] = []
+    unread: List[Dict[str, str]] = []
+    # One time of a repeating event, moved or cancelled: it is held when the
+    # change says, and not when the rule would have had it.
+    changed: Dict[str, set] = {}
+
+    for event in events:
+        moved = parse_when(*_first(event, "RECURRENCE-ID"))
+        if moved:
+            changed.setdefault(_first(event, "UID")[1], set()).add(moved[0])
+
+    for event in events:
+        begins = parse_when(*_first(event, "DTSTART"))
+
+        if not begins or _first(event, "STATUS")[1].upper() == "CANCELLED":
+            continue
+
+        start, all_day, zone = begins
+        ends = parse_when(*_first(event, "DTEND"))
+        span = ends[0] - start if ends and ends[0] > start else None
+        rule = "" if event.get("RECURRENCE-ID") else _first(event, "RRULE")[1]
+
+        if not rule:
+            finish = start + span if span else start
+            if finish >= first and start <= last:
+                rows.append(_agenda_row(event, calendar, start, start + span if span else None, all_day, zone))
+            continue
+
+        skipped = [w[0] for params, value in event.get("EXDATE", []) for w in [parse_when(params, v) for v in value.split(",")] if w]
+        times = expand(start, rule, first, last, skipped)
+
+        if times is None:
+            unread.append({"title": _unescape(_first(event, "SUMMARY")[1]) or "(no title)", "calendar": calendar, "rule": rule[:200]})
+            continue
+
+        gone = changed.get(_first(event, "UID")[1], set())
+        for when in times[:AGENDA_TIMES]:
+            if when not in gone:
+                rows.append(_agenda_row(event, calendar, when, when + span if span else None, all_day, zone))
+
+    return rows, unread
+
+
+def write_agenda(path: Path, rows: List[Dict[str, Any]], unread: List[Dict[str, str]], first: dt.datetime, last: dt.datetime, now: dt.datetime) -> None:
+    """Whole, or not at all: the tool never reads half a file. Readable by the
+    agent, which runs as another user; it holds what the store already does."""
+    rows = sorted(rows, key=lambda row: (row["date"], row.get("start", ""), row["title"]))
+    body = {"version": 1, "written": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "from": f"{first:%Y-%m-%d}", "to": f"{last:%Y-%m-%d}", "events": rows, "unread": unread}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_name(path.name + ".part")
+    scratch.write_text(json.dumps(body, ensure_ascii=False))
+    os.chmod(scratch, 0o644)
+    os.replace(scratch, path)
+
+
 def _length(span: dt.timedelta) -> str:
     minutes = int(span.total_seconds() // 60)
     hours, minutes = divmod(minutes, 60)
@@ -934,7 +1039,7 @@ def sync_mail(box: Any, settings: Dict[str, Any], store: Store, state: Dict[str,
     return len(dirty)
 
 
-def sync_calendars(calendars: Calendars, sources: List[Dict[str, Any]], store: Store, state: Dict[str, Any], *, back: int, ahead: int, budget: int, now: dt.datetime, log: Callable[[str], None]) -> int:
+def sync_calendars(calendars: Calendars, sources: List[Dict[str, Any]], store: Store, state: Dict[str, Any], *, back: int, ahead: int, budget: int, now: dt.datetime, log: Callable[[str], None], agenda: Optional[Path] = None) -> int:
     """Events in the window, and the removal of those that have gone from it."""
     known = state.setdefault("events", {})
     # Counted from Monday, so the list of a repeating event's coming times is
@@ -943,9 +1048,17 @@ def sync_calendars(calendars: Calendars, sources: List[Dict[str, Any]], store: S
     first, last = monday - dt.timedelta(days=back), monday + dt.timedelta(days=ahead + 7)
     seen = set()
     written = pending = 0
+    rows: List[Dict[str, Any]] = []
+    unread: List[Dict[str, str]] = []
 
     for index, source in enumerate(sources):
         for name, text in calendars.read(source, first, last):
+            # Not held to the budget: the agenda is one small file, and half
+            # a week is worse than none.
+            found = agenda_rows(parse_ics(text), name, first, last)
+            rows += found[0]
+            unread += found[1]
+
             for event in parse_ics(text):
                 # A changed single time of a repeating event; the event itself is what is stored.
                 if event.get("RECURRENCE-ID") or _first(event, "STATUS")[1].upper() == "CANCELLED":
@@ -977,6 +1090,11 @@ def sync_calendars(calendars: Calendars, sources: List[Dict[str, Any]], store: S
         store.remove(known.pop(key)["uri"])
         removed += 1
 
+    # After everything was read: a calendar that could not be reached raised
+    # above, and the agenda of the last good run stays.
+    if agenda and not store.dry_run:
+        write_agenda(agenda, rows, unread, first, last, now)
+
     log(f"calendar: {written} written, {removed} removed, {pending} left for the next run, {len(known)} known")
 
     return written
@@ -1006,7 +1124,10 @@ def run(args: argparse.Namespace, fetch: Fetch = http, log: Callable[[str], None
             if not args.dry_run:
                 forget_old_shape(state, store)
             if settings.get("calendars"):
-                done = sync_calendars(Calendars(fetch), settings["calendars"], store, state, back=args.calendar_back, ahead=args.calendar_ahead, budget=args.max, now=now, log=log)
+                done = sync_calendars(Calendars(fetch), settings["calendars"], store, state, back=args.calendar_back, ahead=args.calendar_ahead, budget=args.max, now=now, log=log, agenda=agenda_path())
+            elif agenda_path() and agenda_path().exists() and not args.dry_run:
+                # No calendar is connected any more: what it held is not kept.
+                agenda_path().unlink()
             if settings.get("mail"):
                 box = mailbox(settings["mail"])
                 try:

@@ -501,5 +501,80 @@ class Runs(Case):
             self.run_once()
 
 
+class Agenda(Case):
+    """Every time every event is held, as rows the agent's calendar tool picks from by date."""
+
+    FIRST, LAST = dt.datetime(2026, 12, 21), dt.datetime(2027, 1, 20)
+
+    def rows(self, *events: str):
+        return sync.agenda_rows(sync.parse_ics(ics(*events)), "Work", self.FIRST, self.LAST)
+
+    def test_an_event_is_a_row_with_its_day_and_times_as_written(self) -> None:
+        rows, unread = self.rows(event())
+        self.assertEqual(unread, [])
+        self.assertEqual(rows, [{"date": "2026-12-29", "title": "Dentist", "calendar": "Work", "start": "09:30", "end": "10:00",
+                                 "zone": "America/New_York", "where": "Riverside Dental, 2nd floor"}])
+
+    def test_an_all_day_event_names_its_last_day_and_not_the_morning_after(self) -> None:
+        trip = event("trip", summary="Trip", start="DTSTART;VALUE=DATE:20261228", end="DTEND;VALUE=DATE:20261231")
+        one = event("day", summary="Holiday", start="DTSTART;VALUE=DATE:20270101", end="DTEND;VALUE=DATE:20270102")
+        rows, _ = self.rows(trip, one)
+        self.assertEqual([(r["date"], r.get("endDate"), r["allDay"]) for r in rows], [("2026-12-28", "2026-12-30", True), ("2027-01-01", None, True)])
+
+    def test_a_repeating_event_is_a_row_each_time_it_is_held(self) -> None:
+        weekly = event("standup", summary="Standup", start="DTSTART;TZID=Europe/London:20261201T090000", end="DTEND;TZID=Europe/London:20261201T091500",
+                       extra="RRULE:FREQ=WEEKLY;BYDAY=TU\r\nEXDATE;TZID=Europe/London:20261229T090000\r\n")
+        rows, _ = self.rows(weekly)
+        self.assertEqual([r["date"] for r in rows], ["2026-12-22", "2027-01-05", "2027-01-12", "2027-01-19"])
+        self.assertEqual({(r["start"], r["end"]) for r in rows}, {("09:00", "09:15")})
+
+    def test_one_time_moved_is_held_when_it_was_moved_to(self) -> None:
+        weekly = event("standup", summary="Standup", start="DTSTART:20261201T090000Z", end="DTEND:20261201T091500Z", extra="RRULE:FREQ=WEEKLY;BYDAY=TU\r\n")
+        moved = event("standup", summary="Standup (moved)", start="DTSTART:20261223T140000Z", end="DTEND:20261223T141500Z",
+                      extra="RECURRENCE-ID:20261222T090000Z\r\n")
+        dropped = event("standup", start="DTSTART:20270105T090000Z", end="DTEND:20270105T091500Z", extra="RECURRENCE-ID:20270105T090000Z\r\nSTATUS:CANCELLED\r\n")
+        rows, _ = self.rows(weekly, moved, dropped)
+        self.assertEqual(sorted((r["date"], r["start"]) for r in rows), [("2026-12-23", "14:00"), ("2026-12-29", "09:00"), ("2027-01-12", "09:00"), ("2027-01-19", "09:00")])
+
+    def test_what_is_outside_the_window_or_cancelled_is_left_out(self) -> None:
+        old = event("old", start="DTSTART:20250101T090000Z", end="DTEND:20250101T100000Z")
+        off = event("off", extra="STATUS:CANCELLED\r\n")
+        self.assertEqual(self.rows(old, off), ([], []))
+
+    def test_a_rule_it_cannot_work_out_is_named_and_not_guessed_at(self) -> None:
+        odd = event("odd", summary="Payday", extra="RRULE:FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO,TU,WE,TH,FR\r\n")
+        rows, unread = self.rows(odd)
+        self.assertEqual(rows, [])
+        self.assertEqual(unread, [{"title": "Payday", "calendar": "Work", "rule": "FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO,TU,WE,TH,FR"}])
+
+    def test_a_run_writes_the_agenda_whole_and_only_where_one_is_asked_for(self) -> None:
+        self.connect(mail=False)
+        self.run_once()
+        self.assertEqual([p.name for p in self.home.iterdir() if "agenda" in p.name], [])
+
+        path = self.home / "out" / "agenda.json"
+        os.environ["KNOWLEDGE_SYNC_AGENDA"] = str(path)
+        self.addCleanup(os.environ.pop, "KNOWLEDGE_SYNC_AGENDA", None)
+        self.run_once()
+        body = json.loads(path.read_text())
+        self.assertEqual((body["version"], [r["title"] for r in body["events"]], body["unread"]), (1, ["Dentist"], []))
+        self.assertLess(body["from"], body["events"][0]["date"])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual([p.name for p in path.parent.iterdir()], ["agenda.json"])
+
+    def test_a_dry_run_writes_no_agenda_and_a_calendar_taken_away_takes_it_too(self) -> None:
+        path = self.home / "agenda.json"
+        os.environ["KNOWLEDGE_SYNC_AGENDA"] = str(path)
+        self.addCleanup(os.environ.pop, "KNOWLEDGE_SYNC_AGENDA", None)
+        self.connect()
+        self.run_once(dry_run=True)
+        self.assertFalse(path.exists())
+        self.run_once()
+        self.assertTrue(path.exists())
+        self.connect(calendar=False)
+        self.run_once()
+        self.assertFalse(path.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
