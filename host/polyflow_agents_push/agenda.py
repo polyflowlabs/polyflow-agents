@@ -53,14 +53,14 @@ SCHEMA: Dict[str, Any] = {
         "Look up the person's calendar: every event between two dates, in order, grouped by day. "
         "Use this for any question about their schedule (today, tomorrow, this week, a given date, when something is). "
         "Do not answer such a question from memory or from a search. "
-        "With no arguments it returns the seven days starting today. "
+        "With no arguments it returns this week, Monday to Sunday; use that for 'this week'. "
         "The answer also says what today's date and weekday are; work out 'tomorrow' or 'next Tuesday' from that."
     ),
     "parameters": {
         "type": "object",
         "properties": {
-            "start": {"type": "string", "description": "First day, as YYYY-MM-DD. Today when left out."},
-            "end": {"type": "string", "description": "Last day, as YYYY-MM-DD, included. Six days after `start` when left out."},
+            "start": {"type": "string", "description": "First day, as YYYY-MM-DD. Monday of this week when both dates are left out."},
+            "end": {"type": "string", "description": "Last day, as YYYY-MM-DD, included. Six days after `start` when left out; the same day as `start` is one day."},
         },
         "required": [],
     },
@@ -188,8 +188,13 @@ def events_between(body: Dict[str, Any], start: dt.date, end: dt.date) -> Tuple[
 
 def look_up(arguments: Dict[str, Any]) -> Dict[str, Any]:
     now = today()
-    start = _day(arguments.get("start"), "start") or now
-    end = _day(arguments.get("end"), "end") or start + dt.timedelta(days=6)
+    asked_start, asked_end = _day(arguments.get("start"), "start"), _day(arguments.get("end"), "end")
+    # Nothing asked for is "this week", and a week is Monday to Sunday: asked
+    # on a Thursday, it still has its Monday in it. Days already gone are part
+    # of the answer, and `today` beside them says which those are.
+    monday = now - dt.timedelta(days=now.weekday())
+    start = asked_start or (monday if asked_end is None else min(now, asked_end))
+    end = asked_end or start + dt.timedelta(days=6)
 
     if end < start:
         raise ValueError("`end` is before `start`")
