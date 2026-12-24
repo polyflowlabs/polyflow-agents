@@ -9,6 +9,7 @@
 import type { Capabilities } from './capabilities'
 import type {
   AgentError,
+  AppManifest,
   ApprovalPolicy,
   Artifact,
   ArtifactBytes,
@@ -304,6 +305,29 @@ export interface AgentBackend {
   shareArtifact(id: string, options?: { expiresInHours?: number }): Promise<ArtifactShare>
   /** Revoke the link. Requires `capabilities.artifacts.share`. */
   unshareArtifact(id: string): Promise<void>
+
+  // --- Apps (`docs/artifacts.md` §8) --------------------------------------
+  //
+  // All require `capabilities.artifacts.apps`, and are only ever called for
+  // an artifact of kind `app` — which a host from before apps never lists.
+  //
+  // These are the phone acting for an app, over its own connection. The app
+  // itself has no way to the host: it asks the phone through a bridge, and
+  // the screen that runs it decides what to pass on. There is deliberately
+  // no method here for an app to ask the agent something; that goes through
+  // `createSession`/`prompt` like any other turn (`apps/ask.ts`).
+
+  /** What the app is made of and what it asks for. Only this agent's own apps are found. */
+  getApp(id: string): Promise<AppManifest>
+  /** One file's bytes, at the version given. The caller checks them against the manifest's hash. */
+  readAppFile(id: string, version: number, path: string): Promise<ArtifactBytes>
+  /** The keys the app has kept. */
+  listAppDataKeys(id: string): Promise<string[]>
+  /** The value under a key, or null when the app has kept nothing there. */
+  getAppData(id: string, key: string): Promise<unknown>
+  /** Keep one JSON value. Rejects past the host's limits. */
+  setAppData(id: string, key: string, value: unknown): Promise<void>
+  deleteAppData(id: string, key: string): Promise<void>
 
   // --- Projects (§7.21) ---------------------------------------------------
   //

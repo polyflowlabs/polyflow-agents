@@ -8,6 +8,7 @@ import { useSelectedAgent } from '@/state/agents'
 import { useArtifactActions } from '@/state/artifacts'
 import { opensInSheet, PreviewSheet } from './PreviewSheet'
 
+import { artifactRoute, isAppArtifact } from '../artifacts'
 import { useTheme } from '../ThemeProvider'
 import { ArtifactPreview } from './ArtifactPreview'
 import { Icon } from './Icon'
@@ -44,9 +45,10 @@ export const ArtifactCards = memo(function ArtifactCards({ artifacts }: { artifa
   const [preview, setPreview] = useState<Artifact | null>(null)
 
   const open = (artifact: Artifact) => {
-    if (opensInSheet(artifact)) setPreview(artifact)
+    if (!isAppArtifact(artifact) && opensInSheet(artifact)) setPreview(artifact)
     // Cast like the Artifacts screen: the generated route table lags a new screen.
-    else router.push(`/artifacts/${artifact.id}` as never)
+    // An app goes to its runner; everything else to its detail screen.
+    else router.push(artifactRoute(artifact) as never)
   }
 
   const showInfo = (artifact: Artifact) => {

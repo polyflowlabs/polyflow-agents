@@ -546,8 +546,11 @@ export interface DeliveryTarget {
 /**
  * How the app draws an artifact. Decided on the host, once, from the MIME
  * type and extension, so every client agrees on what is an image.
+ *
+ * `app` is the one kind that is not a file to look at: it is a small app the
+ * agent built, which opens in its own screen and runs (`AppManifest`).
  */
-export type ArtifactKind = 'image' | 'video' | 'audio' | 'document' | 'code' | 'data' | 'other'
+export type ArtifactKind = 'image' | 'video' | 'audio' | 'document' | 'code' | 'data' | 'app' | 'other'
 
 /** `agent` produced it — a tool wrote or generated it. `upload` is a picture this app sent. */
 export type ArtifactOrigin = 'agent' | 'upload'
@@ -647,6 +650,51 @@ export interface ArtifactUpload {
 export interface ArtifactBytes {
   bytes: Uint8Array
   mimeType: string
+}
+
+/** One file of an app: where it goes, how large it is, and the hash its bytes must have. */
+export interface AppFile {
+  /** Relative to the app, forward slashes: `index.html`, `css/style.css`. */
+  path: string
+  /** Bytes. */
+  size: number
+  /** Lowercase hex. The phone refuses bytes that do not match it. */
+  sha256: string
+}
+
+/**
+ * A small app the agent built, for the phone to run (`docs/artifacts.md` §8).
+ *
+ * It is listed as an `Artifact` of kind `app` with the same `id` and
+ * `version`; this is the rest of it — what it is made of and what it asks
+ * for. Everything here is the *agent's* description of the app and is
+ * treated accordingly: the files run in a sealed web view, and `domains`
+ * are requests the person answers, not permissions.
+ */
+export interface AppManifest {
+  id: string
+  name: string
+  description: string
+  /** The page that opens first; one of `files`. */
+  entry: string
+  files: AppFile[]
+  /** Outside hostnames the app would like to reach. Unchecked: see `requestableDomains`. */
+  domains: string[]
+  /** The artifact's version: a change to the app is a new one. */
+  version: number
+  /**
+   * Whether the agent that built this is its host's primary one.
+   *
+   * Said by the backend, which is the only layer that knows what that means
+   * for its harness. The screen uses it for one thing: the primary agent is
+   * the one most likely to be able to read a person's private things, so
+   * letting its app reach an outside address is said more plainly.
+   */
+  builtByPrimaryAgent: boolean
+  /** Epoch ms. */
+  createdAt: number
+  /** Epoch ms. */
+  updatedAt: number
 }
 
 /**

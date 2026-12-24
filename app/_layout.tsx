@@ -258,6 +258,7 @@ export default function RootLayout() {
                 <Stack.Screen name="sessions" />
                 <Stack.Screen name="artifacts/index" />
                 <Stack.Screen name="artifacts/[id]" />
+                <Stack.Screen name="apps/[id]" options={{ gestureEnabled: false }} />
                 <Stack.Screen name="settings" />
                 <Stack.Screen name="chat/[id]" />
                 <Stack.Screen name="logs" />

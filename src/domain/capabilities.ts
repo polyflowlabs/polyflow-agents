@@ -33,8 +33,11 @@ export interface Capabilities {
    * Artifacts screen reports as "not set up" rather than as a failure.
    * `share` is whether links can be minted at all; whether one works for an
    * outsider is the host's auth gate's decision, which the screen says.
+   * `apps` is whether an artifact of kind `app` can be fetched and run
+   * (`docs/artifacts.md` §8). A host whose plugin predates apps never lists
+   * one, so nothing asks.
    */
-  artifacts: { store: boolean; share: boolean }
+  artifacts: { store: boolean; share: boolean; apps: boolean }
   /**
    * Whether this backend *kind* keeps projects (§7.21).
    *
@@ -55,7 +58,7 @@ export const NO_CAPABILITIES: Capabilities = {
   logs: { events: false },
   media: { images: false, audioIn: false, audioOut: false },
   push: { register: false },
-  artifacts: { store: false, share: false },
+  artifacts: { store: false, share: false, apps: false },
   projects: false
 }
 
