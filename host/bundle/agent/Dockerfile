@@ -39,12 +39,13 @@ RUN set -eu; mkdir -p /opt/polyflow/voices; \
 COPY polyflow_agents_push /opt/polyflow/plugins/polyflow_agents_push
 COPY bundle/agent/start.py /opt/polyflow/start.py
 COPY bundle/agent/pair.py /usr/local/bin/polyflow-pair
-RUN chmod 755 /usr/local/bin/polyflow-pair
+COPY bundle/agent/phone.py /usr/local/bin/polyflow-phone
+RUN chmod 755 /usr/local/bin/polyflow-pair /usr/local/bin/polyflow-phone
 
 # The watch's way in, kept running beside Hermes by the image's own supervisor.
 COPY bundle/agent/watch_door.py /opt/polyflow/watch_door.py
 RUN set -eu; d=/etc/s6-overlay/s6-rc.d; mkdir -p $d/polyflow-watch; echo longrun > $d/polyflow-watch/type; \
-    printf '#!/bin/sh\nexec /command/s6-setuidgid hermes /opt/hermes/.venv/bin/python /opt/polyflow/watch_door.py\n' > $d/polyflow-watch/run; \
+    printf '#!/bin/sh\nexport HERMES_HOME=/opt/data\nexec /command/s6-setuidgid hermes /opt/hermes/.venv/bin/python /opt/polyflow/watch_door.py\n' > $d/polyflow-watch/run; \
     chmod 755 $d/polyflow-watch/run; touch $d/user/contents.d/polyflow-watch
 
 ENV HERMES_HOME=/opt/data
