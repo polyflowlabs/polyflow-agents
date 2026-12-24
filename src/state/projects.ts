@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef } from 'react'
 import { create } from 'zustand'
 
-import type { AgentBackend, AgentId, Project, SessionId } from '@/domain'
+import type { AgentBackend, AgentId, Project, ProjectPatch } from '@/domain'
 
 import {
   pickCurrentProject,
@@ -119,7 +119,7 @@ export function useProjectActions(scope: string, backend: AgentBackend | null) {
   })
 
   const update = useMutation({
-    mutationFn: async ({ id, patch }: { id: string; patch: { name?: string; sessionId?: SessionId | null } }): Promise<Project> => {
+    mutationFn: async ({ id, patch }: { id: string; patch: ProjectPatch }): Promise<Project> => {
       if (!backend) throw new Error('Not connected')
 
       return backend.updateProject(id, patch)

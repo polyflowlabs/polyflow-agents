@@ -3,7 +3,17 @@ import { router } from 'expo-router'
 import { useEffect, useState } from 'react'
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 
-import { cleanProjectName, MAX_PROJECT_NAME_LENGTH, type ModelOption, type ModelSwitch, type Project } from '@/domain'
+import {
+  cleanProjectName,
+  GENERAL_ALWAYS_ASKS,
+  HANDOFF_EXPLAINED,
+  handoffChoices,
+  type HandoffPolicy,
+  MAX_PROJECT_NAME_LENGTH,
+  type ModelOption,
+  type ModelSwitch,
+  type Project
+} from '@/domain'
 import { type RecentPhotos, recentPhotos } from '@/platform/recent-photos'
 import { useBackend } from '@/state/ConnectionProvider'
 import { useAgents, useSelectAgent, useSelectedAgentOrNull } from '@/state/agents'
@@ -315,6 +325,17 @@ function ProjectSheet({ request, onDone }: { request: Extract<SheetRequest, { ki
         />
       ) : null}
 
+      {/* Only where the host says this project can hand off at all: the
+          private agent, with a cloud agent connected (§7.22). */}
+      {project.handoff === undefined ? null : (
+        <HandoffSetting
+          project={project}
+          current={project.handoff}
+          disabled={busy}
+          onChoose={handoff => update.mutate({ id: project.id, patch: { handoff } })}
+        />
+      )}
+
       {project.isDefault ? null : (
         <SheetOption
           icon="trash"
@@ -427,6 +448,63 @@ function ProjectNameField({
           {action}
         </Text>
       </Pressable>
+    </View>
+  )
+}
+
+/**
+ * Whether this project's agent may send a task to the cloud agent, and whether
+ * it asks first (§7.22).
+ *
+ * Each choice says what it does in a full line, because "allow" here means
+ * text leaving the host unread. The host holds the setting and enforces it;
+ * this only shows it and asks for a change. General is not offered "allow
+ * without asking", and says why rather than leaving a gap.
+ */
+function HandoffSetting({
+  project,
+  current,
+  disabled,
+  onChoose
+}: {
+  project: Project
+  current: HandoffPolicy
+  disabled: boolean
+  onChoose: (policy: HandoffPolicy) => void
+}) {
+  const theme = useTheme()
+
+  return (
+    <View style={styles.handoff} accessibilityRole="radiogroup">
+      <View style={styles.handoffHead}>
+        <Text variant="rowLabelStrong">Cloud agent</Text>
+        <Text variant="secondary">{HANDOFF_EXPLAINED}</Text>
+      </View>
+
+      {handoffChoices(project).map(choice => {
+        const chosen = choice.policy === current
+
+        return (
+          <Pressable
+            key={choice.policy}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: chosen, disabled }}
+            disabled={disabled || chosen}
+            onPress={() => onChoose(choice.policy)}
+            style={styles.option}
+          >
+            <View style={[styles.tile, { backgroundColor: chosen ? theme.color.secondaryTint : theme.color.bgSubtle }]}>
+              {chosen ? <Icon name="check" size={13} color={theme.color.secondary} /> : null}
+            </View>
+            <View style={styles.rowLabel}>
+              <Text variant={chosen ? 'rowLabelStrong' : 'rowLabel'}>{choice.label}</Text>
+              <Text variant="secondary">{choice.detail}</Text>
+            </View>
+          </Pressable>
+        )
+      })}
+
+      {project.isDefault ? <Text variant="secondary">{GENERAL_ALWAYS_ASKS}</Text> : null}
     </View>
   )
 }
@@ -584,6 +662,8 @@ const styles = StyleSheet.create({
   hint: { paddingHorizontal: 2 },
   tile: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   rowLabel: { flex: 1, minWidth: 0 },
+  handoff: { gap: 9 },
+  handoffHead: { gap: 3 },
   nameField: { gap: 10 },
   nameInput: { minHeight: 46, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 }
 })

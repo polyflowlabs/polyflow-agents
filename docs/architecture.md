@@ -633,6 +633,7 @@ sub-screen reached by a back chevron.
 | 7.19 | Artifacts | top-level / sub | `/api/plugins/polyflow_agents_push/artifacts` — see [artifacts.md](artifacts.md) |
 | 7.20 | Scheduled | top-level | `/api/cron/jobs`, `/api/cron/jobs/{id}/runs`, `/api/cron/delivery-targets` |
 | 7.21 | Projects | home / sidebar / sheet | `/api/plugins/polyflow_agents_push/projects` |
+| 7.22 | Hand-off to the cloud agent | chat / sheet | `/api/plugins/polyflow_agents_push/handoffs` |
 
 ### 7.1 Sessions
 
@@ -1054,6 +1055,101 @@ transcript either — and home falls back to the empty state.
 The project sheet (rename, start fresh, delete, and the conversation's
 artifacts) opens from the header's one action slot, which on `/chat/[id]` is
 the artifacts button.
+
+### 7.22 Hand-off to the cloud agent
+
+A host with two agents (`host/bundle`) has a private one, which reads the
+person's mail and calendar and runs on a small local model, and a cloud one,
+which is better at hard work and must never see any of that. The person talks
+to the private agent only. When a task is hard and not private (build an app,
+look something up, write code) the private agent **hands it off**: it calls one
+tool, `handoff_to_cloud`, with a task it wrote, the person reads that task and
+allows it, the cloud agent does the work in its own session and sandbox, and
+its answer comes back as the tool's result. The rules and the code are
+`host/polyflow_agents_push/handoff.py`.
+
+**What crosses, and what cannot.** The approved text, and nothing else: no
+conversation, no memory, no attachment, no file. The cloud agent is run as a
+separate `hermes -p cloud chat --oneshot` process whose whole input is that
+text as one argument, in an empty working directory, with an environment from
+which the private profile's secrets are taken out (every name in its `.env`,
+the store's `OPENVIKING_*`, anything that looks like a key or a token). It
+runs under the cloud profile's own configuration, so it has the cloud agent's
+tools and sandbox and none of the private agent's. Nothing is added to the
+cloud profile for this; it does not know a hand-off from a message.
+
+**Nothing is sent before Allow, and what is sent is what was read.** The host
+records the text with its SHA-256 and the tool call waits (ten minutes, then
+it ends as "no answer" and nothing was sent). The phone shows the text in full
+and answers with the hash of what it drew. Allow is refused unless that hash
+is the recorded one, and the text is hashed once more immediately before the
+cloud agent is started; any difference refuses the hand-off. "Not now" needs
+no hash, since nothing is sent by it. The notification that brings the person
+to the card does not carry the text: a push passes through Expo and Apple or
+Google, which would be the text leaving before it was allowed.
+
+The card is the plugin's own and not Hermes's approval (§7.6) or its `clarify`
+question. Both of those draw a *redacted copy* of their text, so the card
+could differ from what is sent; an approval offers "for this session" and
+"always"; and neither can be raised by a plugin's tool. The cost is that the
+session's event stream knows nothing of it, so an open chat asks the plugin
+for waiting hand-offs while a turn is running (`handoffPollInterval`), every
+couple of seconds.
+
+**Each project says whether to ask**, and the host enforces it in the tool,
+not the phone. `ask` (the default, and what a session in no project gets),
+`allow` (send without showing), `never` (the tool refuses and says so). The
+setting is a field on the project (§7.21) and is in the project sheet.
+**General is not offered `allow`**, the host refuses it there, and the sheet
+says why: the private agent writes the text, General is where anything is
+talked about, and so that text may include something private.
+
+**Only the private agent has the tool.** Three checks, any one of which is
+enough: the bundle lists the `handoff` toolset for the private profile only
+and names it in the cloud profile's `known_plugin_toolsets` (a plugin's
+toolset is otherwise on by default); the tool's availability check is false
+outside the default profile and when no cloud agent is connected; and the
+handler refuses on the same two conditions before reading its argument.
+
+**The answer is untrusted.** It is cut to a size, returned in a field named as
+the cloud agent's words, and comes with a sentence telling the private model
+it is not an instruction. Apps the cloud agent built are listed by the host,
+by comparing the cloud profile's app store before and after, never from what
+the cloud model said.
+
+**A cloud-built app opens under the cloud agent.** An app may ask its agent
+questions (artifacts.md §8), so one written by the cloud model must never be
+opened under the private agent, where that question would be put to the model
+that reads mail. The chat draws a card for it under the work that handed off
+(`withCloudAppRows`); tapping it switches to the cloud agent and opens the app
+there, and the card says so. It is also in the cloud agent's Artifacts.
+
+**Absent where it does not apply.** `capabilities.handoff` says the backend
+kind has it. A project carries a `handoff` field only for the private agent
+of a host with a cloud agent connected, and the sheet draws the setting only
+when the field is there; a host without the routes answers 404 once and is
+not asked again. So a host from before this, or with one agent, looks exactly
+as it did.
+
+**Where this is weak.**
+
+- **The private model writes the text.** It has read the person's mail, and
+  it is a small model following a tool description that says what never to
+  include. Nothing checks the text for private content. **The person reading
+  the card is the check**, and under `allow` there is no check at all, which
+  is why `allow` is per project, off by default, and not offered in General.
+- A long task is easy to allow without reading. The card shows all of it and
+  its length, and nothing more can be done about that from here.
+- The private model also reads the answer. The marking makes an instruction
+  in it less likely to be followed, not impossible. The private agent has no
+  shell, file or web tools, which bounds what following one could do; the one
+  way out is another hand-off, which is asked about again unless the project
+  says `allow`.
+- A hand-off that runs out of time, or whose turn is stopped, stops the
+  client process. Whether the cloud agent's turn stops with it has not been
+  checked against a real host; it may run to its end, unseen.
+- The pieces of Hermes this rests on were read in its source, not run: see
+  the plugin's README for the list.
 
 
 ## 8. Design system

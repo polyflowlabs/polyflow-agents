@@ -27,6 +27,9 @@ import type {
   ScheduledJobRun,
   ScheduledJobUpdate,
   EventRecord,
+  HandoffDecision,
+  HandoffPolicy,
+  HandoffRequest,
   McpServerStatus,
   ModelOption,
   ModelSwitch,
@@ -339,12 +342,41 @@ export interface AgentBackend {
   listProjects(): Promise<Project[]>
   createProject(name: string): Promise<Project>
   /**
-   * Rename a project, or point it at a session. A null `sessionId` lets go of
-   * the conversation without deleting it. The default project keeps its name.
+   * Rename a project, point it at a session, or set what it may hand off. A
+   * null `sessionId` lets go of the conversation without deleting it. The
+   * default project keeps its name, and cannot be set to hand off unasked.
    */
-  updateProject(id: string, patch: { name?: string; sessionId?: SessionId | null }): Promise<Project>
+  updateProject(id: string, patch: ProjectPatch): Promise<Project>
   /** Forget the project; its conversation is left alone. Refused for the default one. */
   deleteProject(id: string): Promise<void>
+
+  // --- Hand-offs (§7.22) --------------------------------------------------
+  //
+  // Both require `capabilities.handoff`. The agent starts a hand-off, with a
+  // tool call that then waits; these are the person's side of it and nothing
+  // more. There is deliberately no method that starts one or edits its text.
+
+  /**
+   * What is waiting on the person in this session, oldest first. Usually
+   * nothing. Rejects with a 404-shaped error on a host without hand-offs.
+   */
+  listHandoffs(sessionId: SessionId): Promise<HandoffRequest[]>
+  /**
+   * Answer one. The request goes back whole because allowing is about the
+   * text that was read: its digest travels with the answer, and a host whose
+   * text has changed since refuses.
+   */
+  respondToHandoff(request: HandoffRequest, decision: HandoffDecision): Promise<void>
+}
+
+/**
+ * What can be changed about a project. A null `sessionId` lets go of the
+ * conversation; `handoff` only where the project carries one.
+ */
+export interface ProjectPatch {
+  name?: string
+  sessionId?: SessionId | null
+  handoff?: HandoffPolicy
 }
 
 /**

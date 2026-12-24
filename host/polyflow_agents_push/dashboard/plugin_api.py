@@ -101,6 +101,7 @@ push = _sibling("push")
 artifacts = _sibling("artifacts")
 apps = _sibling("apps")
 projects = _sibling("projects")
+handoff = _sibling("handoff")
 thumbnails = _sibling("thumbnails")
 charm_bridge = _sibling("charm.bridge")
 charm_gate = _sibling("charm.gate")
@@ -659,10 +660,30 @@ def _project_profile(query: str | None, body: Dict[str, Any] | None = None) -> s
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
+def _can_hand_off(scope: str) -> bool:
+    """Whether this profile's agent can hand a task to the cloud agent: the private one, with a cloud agent connected."""
+    return scope == "" and handoff.available()
+
+
+def _project_view(row: Dict[str, Any], scope: str) -> Dict[str, Any]:
+    """A project as the phone is told of it.
+
+    `handoff` is there only where a hand-off can happen. The phone draws the
+    setting when the field is present, so an agent with nothing to hand off
+    to shows no setting for it.
+    """
+    if _can_hand_off(scope):
+        return row
+
+    return {key: value for key, value in row.items() if key != "handoff"}
+
+
 @router.get("/projects")
 async def list_projects(profile: str | None = None) -> Dict[str, Any]:
     """General first, then most recently changed."""
-    return {"projects": projects.list_projects(_project_profile(profile))}
+    scope = _project_profile(profile)
+
+    return {"projects": [_project_view(row, scope) for row in projects.list_projects(scope)]}
 
 
 @router.post("/projects")
@@ -671,18 +692,24 @@ async def create_project(body: dict, profile: str | None = None) -> Dict[str, An
     scope = _project_profile(profile, body)
 
     try:
-        return {"ok": True, "project": projects.create(scope, body.get("name"))}
+        return {"ok": True, "project": _project_view(projects.create(scope, body.get("name")), scope)}
     except projects.ProjectError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
 @router.patch("/projects/{project_id}")
 async def update_project(project_id: str, body: dict, profile: str | None = None) -> Dict[str, Any]:
-    """Any of `{name, sessionId}`; a null `sessionId` starts the project's conversation over."""
+    """Any of `{name, sessionId, handoff}`; a null `sessionId` starts the project's conversation over.
+
+    `handoff` is `ask`, `allow` or `never`: what this project's conversation
+    may hand to the cloud agent (`handoff.py`). General cannot be `allow`.
+    """
     scope = _project_profile(profile, body)
 
-    if "name" not in body and "sessionId" not in body:
-        raise HTTPException(status_code=400, detail="name or sessionId is required")
+    if "name" not in body and "sessionId" not in body and "handoff" not in body:
+        raise HTTPException(status_code=400, detail="name, sessionId or handoff is required")
+    if "handoff" in body and not _can_hand_off(scope):
+        raise HTTPException(status_code=409, detail="this agent has no cloud agent to hand off to")
 
     try:
         row = projects.update(
@@ -690,6 +717,7 @@ async def update_project(project_id: str, body: dict, profile: str | None = None
             project_id,
             **({"name": body["name"]} if "name" in body else {}),
             **({"session_id": body["sessionId"]} if "sessionId" in body else {}),
+            **({"handoff": body["handoff"]} if "handoff" in body else {}),
         )
     except projects.ProjectError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
@@ -697,7 +725,7 @@ async def update_project(project_id: str, body: dict, profile: str | None = None
     if row is None:
         raise HTTPException(status_code=404, detail="project not found")
 
-    return {"ok": True, "project": row}
+    return {"ok": True, "project": _project_view(row, scope)}
 
 
 @router.delete("/projects/{project_id}")
@@ -714,6 +742,42 @@ async def delete_project(project_id: str, profile: str | None = None) -> Dict[st
         raise HTTPException(status_code=404, detail="project not found")
 
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Hand-offs — a task the private agent wants to send to the cloud agent,
+# waiting for the person to read it (`handoff.py`, `docs/architecture.md`
+# §7.22).
+#
+# The tool call that made one is blocked until it is answered here. These two
+# routes are the whole of the phone's side: read what is waiting, with the
+# exact text, and answer it. Neither starts a hand-off, and nothing here can
+# change the text of one.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/handoffs")
+async def list_handoffs(session: str | None = None, profile: str | None = None) -> Dict[str, Any]:
+    """`{available, pending}`: whether this agent can hand off at all, and what is waiting on the person.
+
+    Only the private agent hands off, so another profile is told `available:
+    false` and shown nothing.
+    """
+    scope = _project_profile(profile)
+
+    if scope != "":
+        return {"available": False, "pending": []}
+
+    return {"available": handoff.available(), "pending": handoff.pending(session or None)}
+
+
+@router.post("/handoffs/{handoff_id}")
+async def answer_handoff(handoff_id: str, body: dict) -> Dict[str, Any]:
+    """`{decision: "allow" | "deny", sha256}`. Allowing takes the hash that came with the text that was read."""
+    try:
+        return {"ok": True, **handoff.decide(handoff_id, body.get("decision"), body.get("sha256"))}
+    except handoff.HandoffError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
 # ── Charm (docs/charm.md) ────────────────────────────────────────────────────

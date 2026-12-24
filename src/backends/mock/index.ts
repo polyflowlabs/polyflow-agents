@@ -32,6 +32,8 @@ import {
   type ScheduledJobRun,
   type ScheduledJobUpdate,
   type EventRecord,
+  type HandoffDecision,
+  type HandoffRequest,
   type McpServerStatus,
   type ModelOption,
   type ModelSwitch,
@@ -39,6 +41,7 @@ import {
   type Observable,
   type PermissionOutcome,
   type Project,
+  type ProjectPatch,
   type SessionId,
   type SessionQuery,
   type SessionSearchHit,
@@ -51,6 +54,16 @@ import {
 
 import { APP_QUESTION_MARK, DEMO_APP_ID, demoAppFile, demoAppManifest } from './demo-app'
 import { DEMO_IMAGE_PNG_BASE64 } from './demo-image'
+import {
+  createMockHandoffs,
+  HANDOFF_TOOL,
+  mockHandoffReply,
+  mockHandoffResult,
+  mockHandoffTask,
+  type MockHandoffs,
+  policyForSession,
+  wantsHandoff
+} from './handoff'
 import { createMockProjects, type MockProjects } from './projects'
 
 export const MOCK_CAPABILITIES: Capabilities = {
@@ -71,7 +84,10 @@ export const MOCK_CAPABILITIES: Capabilities = {
   // One small app among them (`demo-app.ts`), so the runner can be seen too.
   artifacts: { store: true, share: true, apps: true },
   // In memory too, so home opens onto a project the way it does on a real host.
-  projects: true
+  projects: true,
+  // And a cloud agent to hand to, in the same way: say "hand this off to the
+  // cloud agent" and the card that asks first can be seen without a host.
+  handoff: true
 }
 
 const MINUTE = 60_000
@@ -212,6 +228,7 @@ export class MockBackend implements AgentBackend {
   /** What each app has kept, by app id and then key. JSON text, as a host would hold it. */
   private readonly appData = new Map<string, Map<string, string>>()
   private readonly projects: MockProjects
+  private readonly handoffs: MockHandoffs = createMockHandoffs()
   private models: ModelOption[] = [
     { id: 'sonnet-4.5', provider: 'anthropic', selected: true },
     { id: 'opus-4.5', provider: 'anthropic', selected: false },
@@ -338,6 +355,8 @@ export class MockBackend implements AgentBackend {
 
     // A question from an app gets a sentence, not the scripted turn.
     if (text.startsWith(APP_QUESTION_MARK)) void this.runAppTurn(id, text)
+    // Asked to pass something to the cloud agent, the demo asks first (§7.22).
+    else if (wantsHandoff(text)) void this.runHandoffTurn(id, text)
     else void this.runTurn(id)
 
     // The mock has no host to rename anything, so it answers with the names the
@@ -353,6 +372,7 @@ export class MockBackend implements AgentBackend {
 
   async cancel(id: SessionId): Promise<void> {
     this.cancelled.add(id)
+    this.handoffs.stop(id)
     this.emit(id, { kind: 'turn_complete', stopReason: 'cancelled' })
   }
 
@@ -967,12 +987,22 @@ export class MockBackend implements AgentBackend {
     return this.projects.create(name)
   }
 
-  async updateProject(id: string, patch: { name?: string; sessionId?: SessionId | null }): Promise<Project> {
+  async updateProject(id: string, patch: ProjectPatch): Promise<Project> {
     return this.projects.update(id, patch)
   }
 
   async deleteProject(id: string): Promise<void> {
     this.projects.remove(id)
+  }
+
+  // --- Hand-offs (§7.22) --------------------------------------------------
+
+  async listHandoffs(sessionId: SessionId): Promise<HandoffRequest[]> {
+    return this.handoffs.list(sessionId)
+  }
+
+  async respondToHandoff(request: HandoffRequest, decision: HandoffDecision): Promise<void> {
+    this.handoffs.answer(request, decision)
   }
 
   private emit(id: SessionId, update: SessionUpdate): void {
@@ -1001,6 +1031,54 @@ export class MockBackend implements AgentBackend {
       : 'The demo agent only has one thing to say to an app, and this is it.'
 
     for (const token of reply.match(/\S+\s*/g) ?? []) {
+      this.emit(id, { kind: 'agent_message_chunk', text: token })
+      await tick(40)
+      if (this.stopped(id)) return
+    }
+
+    this.emit(id, { kind: 'turn_complete', stopReason: 'end_turn' })
+  }
+
+  /**
+   * A turn that hands a task to the cloud agent: the tool call, the wait on
+   * the person unless the project says otherwise, and what the agent says
+   * either way. Nothing is "sent" before Allow, here as on a real host.
+   */
+  private async runHandoffTurn(id: SessionId, text: string): Promise<void> {
+    this.emit(id, { kind: 'turn_started' })
+    await tick(300)
+    if (this.stopped(id)) return
+
+    this.emit(id, { kind: 'agent_thought_chunk', text: 'This is not private and the cloud agent is better at it. Writing the task for it.' })
+    await tick(400)
+    if (this.stopped(id)) return
+
+    const callId = `call-handoff-${Date.now().toString(36)}`
+    const policy = policyForSession(this.projects.list(), id)
+
+    this.emit(id, {
+      kind: 'tool_call',
+      call: { id: callId, name: HANDOFF_TOOL, summary: 'A task for the cloud agent', status: 'running', startedAt: Date.now() }
+    })
+
+    const outcome = policy === 'never' ? 'never' : policy === 'allow' ? 'allow' : await this.handoffs.open(id, mockHandoffTask(text)).outcome
+
+    if (outcome === 'stopped' || this.stopped(id)) return
+
+    // The cloud agent's work, which on a real host is minutes.
+    if (outcome === 'allow') await tick(1500)
+    if (this.stopped(id)) return
+
+    this.emit(id, {
+      kind: 'tool_call_update',
+      id: callId,
+      status: 'ok',
+      // The demo's one app stands in for what the cloud agent built. It is
+      // this agent's own here, so the card opens it where it is.
+      output: mockHandoffResult(outcome, outcome === 'allow' ? [{ id: DEMO_APP_ID, name: 'Tally' }] : [])
+    })
+
+    for (const token of mockHandoffReply(outcome).match(/\S+\s*/g) ?? []) {
       this.emit(id, { kind: 'agent_message_chunk', text: token })
       await tick(40)
       if (this.stopped(id)) return

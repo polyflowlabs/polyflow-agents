@@ -116,6 +116,7 @@ const DEFAULT_TIMEOUT_MS = 30_000
 const PUSH_ROUTE = '/api/plugins/polyflow_agents_push/devices'
 const ARTIFACTS_ROUTE = '/api/plugins/polyflow_agents_push/artifacts'
 const PROJECTS_ROUTE = '/api/plugins/polyflow_agents_push/projects'
+const HANDOFFS_ROUTE = '/api/plugins/polyflow_agents_push/handoffs'
 const APPS_ROUTE = '/api/plugins/polyflow_agents_push/apps'
 
 /** How long the bytes of one artifact may take to arrive. Same ceiling as an upload. */
@@ -536,7 +537,7 @@ export class HermesRest {
     return this.request<unknown>(PROJECTS_ROUTE, { method: 'POST', body: { name }, timeoutMs: 15_000 })
   }
 
-  updateProject(id: string, patch: { name?: string; sessionId?: string | null }): Promise<unknown> {
+  updateProject(id: string, patch: { name?: string; sessionId?: string | null; handoff?: string }): Promise<unknown> {
     return this.request<unknown>(`${PROJECTS_ROUTE}/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: patch,
@@ -546,6 +547,25 @@ export class HermesRest {
 
   deleteProject(id: string): Promise<void> {
     return this.request<void>(`${PROJECTS_ROUTE}/${encodeURIComponent(id)}`, { method: 'DELETE', timeoutMs: 15_000 })
+  }
+
+  // --- Hand-offs ----------------------------------------------------------
+  //
+  // The same plugin (`host/polyflow_agents_push/handoff.py`): what the
+  // private agent wants to send to the cloud agent and is waiting to be told
+  // it may. `withProfile` names the profile as everywhere; only the default
+  // one ever has any. Returned unparsed: `handoff.ts` decides what is one.
+
+  listHandoffs(sessionId: string): Promise<unknown> {
+    return this.request<unknown>(`${HANDOFFS_ROUTE}?session=${encodeURIComponent(sessionId)}`, { timeoutMs: 10_000 })
+  }
+
+  answerHandoff(id: string, decision: 'allow' | 'deny', sha256: string): Promise<unknown> {
+    return this.request<unknown>(`${HANDOFFS_ROUTE}/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: { decision, sha256 },
+      timeoutMs: 15_000
+    })
   }
 
   // --- Apps ---------------------------------------------------------------

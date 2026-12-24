@@ -1,4 +1,4 @@
-import type { Artifact, TranscriptEntry } from '@/domain'
+import { type Artifact, cloudAppsFromToolOutput, type CloudAppRef, HANDOFF_TOOL, type TranscriptEntry } from '@/domain'
 
 import { type ScheduledJobRef, scheduledJobRefs } from './scheduled'
 
@@ -31,6 +31,15 @@ export type TranscriptRow =
    * when the job has since been deleted. `at` is when the section settled.
    */
   | { kind: 'scheduled'; id: string; refs: ScheduledJobRef[]; at: number }
+  /**
+   * The apps the cloud agent built in a hand-off (§7.22), as cards.
+   *
+   * Read off the hand-off tool's result in the section above, like a
+   * scheduled job. Not among `artifacts`: those are this agent's, and an app
+   * belongs to the agent that built it, so it is listed under the cloud
+   * agent and only named here.
+   */
+  | { kind: 'cloud-apps'; id: string; apps: CloudAppRef[]; at: number }
 
 /** Thinking and tool calls group; messages and stream cuts break the run. */
 function isWork(entry: TranscriptEntry): boolean {
@@ -85,6 +94,7 @@ function rowTime(row: TranscriptRow): number {
     case 'artifacts':
       return row.artifacts.reduce((latest, artifact) => Math.max(latest, artifact.createdAt), 0)
     case 'scheduled':
+    case 'cloud-apps':
       return row.at
   }
 }
@@ -156,6 +166,38 @@ export function withScheduledJobRows(rows: readonly TranscriptRow[]): Transcript
     if (refs.length === 0) continue
 
     merged.push({ kind: 'scheduled', id: `scheduled:${row.entries[0].id}`, refs, at: rowTime(row) })
+  }
+
+  return merged
+}
+
+/**
+ * Slot a card under each stretch of working-out in which a hand-off came back
+ * with an app (§7.22).
+ *
+ * The same place and for the same reason as a scheduled job's card: the tool
+ * call is inside a collapsed section, and the thing it made is what the
+ * person wants. An app named twice in one section is one card.
+ */
+export function withCloudAppRows(rows: readonly TranscriptRow[]): TranscriptRow[] {
+  const merged: TranscriptRow[] = []
+
+  for (const row of rows) {
+    merged.push(row)
+
+    if (row.kind !== 'work') continue
+
+    const apps = new Map<string, CloudAppRef>()
+
+    for (const entry of row.entries) {
+      if (entry.kind !== 'tool' || entry.call.name !== HANDOFF_TOOL || entry.call.status !== 'ok') continue
+
+      for (const app of cloudAppsFromToolOutput(entry.call.output)) apps.set(app.id, app)
+    }
+
+    if (apps.size === 0) continue
+
+    merged.push({ kind: 'cloud-apps', id: `cloud-apps:${row.entries[0].id}`, apps: [...apps.values()], at: rowTime(row) })
   }
 
   return merged

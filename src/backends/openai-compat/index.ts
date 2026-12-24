@@ -33,7 +33,9 @@ export const OPENAI_COMPAT_CAPABILITIES: Capabilities = {
   // Nor anywhere to keep a file: completions in, completions out.
   artifacts: { store: false, share: false, apps: false },
   // Nor a list of projects: there is nothing on the other end but a model.
-  projects: false
+  projects: false,
+  // Nor a second agent to hand anything to.
+  handoff: false
 }
 
 class NotImplemented extends Error {
@@ -284,6 +286,14 @@ export class OpenAiCompatBackend implements AgentBackend {
 
   async deleteProject(): Promise<never> {
     throw new NotImplemented('projects')
+  }
+
+  async listHandoffs(): Promise<never> {
+    throw new NotImplemented('hand-offs')
+  }
+
+  async respondToHandoff(): Promise<never> {
+    throw new NotImplemented('hand-offs')
   }
 
   async transcribe(): Promise<never> {

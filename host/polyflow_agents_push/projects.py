@@ -12,6 +12,11 @@ to reason about than partial updates.
 A project only *names* a Hermes session. Nothing here creates, reads or deletes
 one: removing a project leaves its conversation where it was, reachable from
 the app's History.
+
+A project also says what its conversation may hand to the cloud agent
+(`handoff.py`): `ask` every time, `allow` without asking, or `never`. It is
+kept here because it is enforced here, on the host, by the tool that would do
+the sending; the phone only shows it.
 """
 
 from __future__ import annotations
@@ -44,6 +49,14 @@ MAX_NAME_LENGTH = 60
 # A stored Hermes session id is short (`20260818_195944_3b37eb`); the ceiling
 # only stops the file being used to hold something else.
 MAX_SESSION_ID_LENGTH = 200
+
+# What a project's conversation may hand to the cloud agent. `ask` is what a
+# project has until someone says otherwise, and what a session in no project
+# gets.
+HANDOFF_ASK = "ask"
+HANDOFF_ALLOW = "allow"
+HANDOFF_NEVER = "never"
+HANDOFF_POLICIES = (HANDOFF_ASK, HANDOFF_ALLOW, HANDOFF_NEVER)
 
 # The same rule as `devices._PROFILE_LABEL_RE`, which mirrors Hermes's own: the
 # label is the `?profile=` the app already sends on every request.
@@ -123,6 +136,38 @@ def clean_session_id(value: Any) -> str | None:
     return session_id
 
 
+def clean_handoff(value: Any, project_id: str) -> str:
+    """A hand-off setting as it is stored.
+
+    General cannot be set to `allow`. The private agent writes the text that
+    would be sent, and General is where anything at all gets asked, so what
+    it writes there may carry something private: a person has to read it
+    each time.
+    """
+    if value not in HANDOFF_POLICIES:
+        raise ProjectError(f"handoff must be one of {', '.join(HANDOFF_POLICIES)}")
+    if value == HANDOFF_ALLOW and project_id == GENERAL_ID:
+        raise ProjectError(
+            "the General project always asks before a hand-off: the private agent writes what is sent, "
+            "and it may include something private",
+            status=403,
+        )
+
+    return value
+
+
+def _handoff_of(row: Dict[str, Any]) -> str:
+    """The setting a stored row means. Anything unreadable, and `allow` on General, is `ask`."""
+    value = row.get("handoff")
+
+    if value not in HANDOFF_POLICIES:
+        return HANDOFF_ASK
+    if value == HANDOFF_ALLOW and row.get("id") == GENERAL_ID:
+        return HANDOFF_ASK
+
+    return value
+
+
 def _load() -> List[Dict[str, Any]]:
     try:
         with store_path().open(encoding="utf-8") as handle:
@@ -193,6 +238,7 @@ def _public(row: Dict[str, Any]) -> Dict[str, Any]:
         "name": GENERAL_NAME if row.get("id") == GENERAL_ID else str(row.get("name") or ""),
         "profile": str(row.get("profile") or ""),
         "sessionId": session_id if isinstance(session_id, str) and session_id else None,
+        "handoff": _handoff_of(row),
         "createdAt": int(row.get("createdAt") or 0),
         "updatedAt": int(row.get("updatedAt") or 0),
     }
@@ -253,10 +299,13 @@ def create(profile: str, name: Any) -> Dict[str, Any]:
         return _public(row)
 
 
-def update(profile: str, project_id: str, *, name: Any = _UNSET, session_id: Any = _UNSET) -> Dict[str, Any] | None:
-    """Rename a project, or point it at a session (or at none). `None` when there is no such project."""
+def update(
+    profile: str, project_id: str, *, name: Any = _UNSET, session_id: Any = _UNSET, handoff: Any = _UNSET
+) -> Dict[str, Any] | None:
+    """Rename a project, point it at a session (or at none), or set what it may hand off. `None` when there is no such project."""
     cleaned_name = _UNSET if name is _UNSET else clean_name(name)
     cleaned_session = _UNSET if session_id is _UNSET else clean_session_id(session_id)
+    cleaned_handoff = _UNSET if handoff is _UNSET else clean_handoff(handoff, project_id)
 
     if cleaned_name is not _UNSET and project_id == GENERAL_ID:
         raise ProjectError("the General project cannot be renamed", status=403)
@@ -283,13 +332,41 @@ def update(profile: str, project_id: str, *, name: Any = _UNSET, session_id: Any
             row["sessionId"] = cleaned_session
             changed = True
 
+        # Not a change to the conversation, so the project keeps its place in
+        # the list: `updatedAt` is what the list is ordered by.
+        retuned = cleaned_handoff is not _UNSET and _handoff_of(row) != cleaned_handoff
+
+        if retuned:
+            row["handoff"] = cleaned_handoff
+
         if changed:
             row["updatedAt"] = int(time.time())
 
-        if changed or added:
+        if changed or added or retuned:
             _save(rows)
 
         return _public(row)
+
+
+def for_session(profile: str, session_ids: Any) -> Dict[str, Any] | None:
+    """The project whose conversation is one of these sessions, or `None`.
+
+    Several ids because Hermes has more than one name for a conversation (the
+    stored session id, and the id of the conversation it was compressed
+    from); a project stores the first of them. Reads only: a session in no
+    project is not given one.
+    """
+    wanted = {str(value) for value in session_ids or () if isinstance(value, str) and value}
+
+    if not wanted:
+        return None
+
+    with _LOCK:
+        for row in _of(_load(), profile):
+            if row.get("sessionId") in wanted:
+                return _public(row)
+
+    return None
 
 
 def delete(profile: str, project_id: str) -> bool:

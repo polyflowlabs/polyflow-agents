@@ -196,6 +196,76 @@ class Agent(unittest.TestCase):
         for reach in ("subprocess", "urllib", "socket", "openviking", "os.environ", "open("):
             self.assertNotIn(reach, source)
 
+    def test_only_the_private_agent_can_hand_off_and_only_with_a_cloud_agent(self) -> None:
+        def listed(text: str) -> list:
+            return re.findall(r"^    - (\w+)$", text[text.index("platform_toolsets:"):], re.M)
+
+        # No cloud agent connected: nothing to hand to, so no tool.
+        self.assertNotIn("handoff", listed(start.config_yaml("m")))
+        self.assertEqual(listed(start.config_yaml("m", handoff=True)), ["memory", "clarify", "apps", "handoff"])
+        # The cloud agent could only hand a task to itself, and is given nothing it is not named.
+        for text in (self.cloud(), self.cloud("https://llm.example.com/v1")):
+            self.assertNotIn("handoff", listed(text))
+        self.assertNotIn("handoff", start.CLOUD_TOOLSETS)
+        # Leaving a plugin's toolset out of a list is not enough: Hermes turns
+        # one on unless it is also named as known for the platform.
+        for text in (start.config_yaml("m"), start.config_yaml("m", handoff=True), self.cloud()):
+            known = text[text.index("known_plugin_toolsets:"):text.index("platform_toolsets:")]
+            self.assertEqual(re.findall(r"^  (\w+):$", known, re.M), start.PLATFORMS)
+            self.assertEqual(re.findall(r"^    - (\w+)$", known, re.M), ["apps", "handoff"])
+        # Whether there is a cloud agent is read at every start, from the same file the cloud profile is.
+        source = (HERE / "agent" / "start.py").read_text()
+        self.assertIn("config_yaml(model, handoff=CLOUD.exists())", source)
+
+    def test_a_hand_off_is_given_time_to_be_read_and_done(self) -> None:
+        # Hermes ends a tool call after seven minutes unless told; the wait
+        # for the person and the cloud agent's work are longer together.
+        import sys
+
+        sys.path.insert(0, str(HERE.parent))
+        try:
+            from polyflow_agents_push import handoff
+        finally:
+            sys.path.pop(0)
+        self.assertNotIn("timeouts:", start.config_yaml("m"))
+        text = start.config_yaml("m", handoff=True)
+        seconds = [int(value) for value in re.findall(r"^    (?:sequential_call|concurrent_batch): (\d+)$", text, re.M)]
+        self.assertEqual(len(seconds), 2)
+        for value in seconds:
+            self.assertGreater(value, handoff.APPROVAL_SECONDS + handoff.CLOUD_SECONDS)
+        self.assertNotIn("timeouts:", self.cloud())
+
+    def test_the_cloud_agents_turn_starts_without_this_agents_secrets(self) -> None:
+        import sys
+        import tempfile
+
+        sys.path.insert(0, str(HERE.parent))
+        try:
+            from polyflow_agents_push import handoff
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            # What `prepare` writes for the private agent, and one line Hermes might add.
+            (home / ".env").write_text("OPENVIKING_API_KEY=k\nOPENVIKING_ENDPOINT=http://store:1933\nADDED_BY_HERMES=1\n")
+            env = handoff.cloud_environment(
+                {
+                    "PATH": "/usr/bin",
+                    "LANG": "C.UTF-8",
+                    "OPENVIKING_API_KEY": "k",
+                    "OPENVIKING_ENDPOINT": "http://store:1933",
+                    "ADDED_BY_HERMES": "1",
+                    "HERMES_DASHBOARD_SESSION_TOKEN": "t",
+                    "HERMES_DASHBOARD_BASIC_AUTH_SECRET": "s",
+                    "HERMES_SESSION_ID": "20260101_000000_abcdef",
+                    "HERMES_TUI_GATEWAY_URL": "ws://elsewhere",
+                    "SOME_API_KEY": "x",
+                    "HERMES_HOME": "/somewhere/else",
+                },
+                home,
+            )
+        self.assertEqual(env, {"PATH": "/usr/bin", "LANG": "C.UTF-8", "HERMES_HOME": str(home)})
+
     def test_the_cloud_agent_knows_nothing_of_the_store(self) -> None:
         for text in (self.cloud(), self.cloud("https://llm.example.com/v1")):
             self.assertNotIn("store", text.replace("the store", ""))

@@ -56,7 +56,10 @@ import {
   type PermissionRequest,
   type Observable,
   type PermissionOutcome,
+  type HandoffDecision,
+  type HandoffRequest,
   type Project,
+  type ProjectPatch,
   type SessionId,
   type SessionQuery,
   type SessionSearchHit,
@@ -71,6 +74,7 @@ import {
 import { mapGatewayEvent, type MapContext, toEventRecord } from './event-map'
 import { createHeldEvents } from './held-events'
 import { toCreatePayload, toDeliveryTarget, toScheduledJob, toScheduledJobRun, toUpdatePayload } from './scheduled'
+import { toHandoffRequests } from './handoff'
 import { toProjectResult, toProjects } from './projects'
 import { toSearchHit, toSessionSummary, toTranscriptEntries, usableTitle } from './normalize'
 import { type ArtifactRow, type ArtifactVersionRow, HermesRest, type HermesRestConfig, HermesRestError } from './rest'
@@ -199,7 +203,11 @@ export const HERMES_CAPABILITIES: Capabilities = {
   artifacts: { store: true, share: true, apps: true },
   // The plugin once more, and a newer part of it: a host whose plugin predates
   // projects answers 404 exactly as one without the plugin does.
-  projects: true
+  projects: true,
+  // And once more. A host whose plugin predates hand-offs sends projects with
+  // no hand-off setting and answers 404 to the list of waiting ones; so does
+  // an agent with no cloud agent beside it, less the 404.
+  handoff: true
 }
 
 const OUTCOME_TO_CHOICE: Record<PermissionOutcome, string> = {
@@ -1302,17 +1310,28 @@ export class HermesBackend implements AgentBackend {
     return toProjectResult(await this.rest.createProject(name))
   }
 
-  async updateProject(id: string, patch: { name?: string; sessionId?: SessionId | null }): Promise<Project> {
+  async updateProject(id: string, patch: ProjectPatch): Promise<Project> {
     return toProjectResult(
       await this.rest.updateProject(id, {
         ...(patch.name !== undefined ? { name: patch.name } : {}),
-        ...(patch.sessionId !== undefined ? { sessionId: patch.sessionId } : {})
+        ...(patch.sessionId !== undefined ? { sessionId: patch.sessionId } : {}),
+        ...(patch.handoff !== undefined ? { handoff: patch.handoff } : {})
       })
     )
   }
 
   deleteProject(id: string): Promise<void> {
     return this.rest.deleteProject(id)
+  }
+
+  // --- Hand-offs (§7.22) --------------------------------------------------
+
+  async listHandoffs(sessionId: SessionId): Promise<HandoffRequest[]> {
+    return toHandoffRequests(await this.rest.listHandoffs(sessionId), Date.now())
+  }
+
+  async respondToHandoff(request: HandoffRequest, decision: HandoffDecision): Promise<void> {
+    await this.rest.answerHandoff(request.id, decision, request.digest)
   }
 }
 

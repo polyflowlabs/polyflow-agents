@@ -4,10 +4,11 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native'
 import { ActivityIndicator, Keyboard, Platform, StyleSheet, View } from 'react-native'
 
-import type { SessionId } from '@/domain'
+import type { HandoffDecision, SessionId } from '@/domain'
 import { useBackend, useConnectionState } from '@/state/ConnectionProvider'
 import { useSelectedAgent, useSelectedServer } from '@/state/agents'
 import { useArtifacts } from '@/state/artifacts'
+import { useHandoff } from '@/state/handoff'
 import { useSheet } from '@/state/sheet'
 import { useSidebar } from '@/state/sidebar'
 import { useSessionStream } from '@/state/session-stream'
@@ -15,6 +16,8 @@ import { useIsStreaming } from '@/state/stream-tail'
 import { useChatInbox } from '@/state/chat-inbox'
 import { useSpokenReply } from '@/state/use-spoken-reply'
 import { ApprovalCard, ApprovalNudge } from '@/ui/components/ApprovalCard'
+import { CloudAppCards } from '@/ui/components/CloudAppCards'
+import { HandoffCard } from '@/ui/components/HandoffCard'
 import { ArtifactCards } from '@/ui/components/ArtifactCards'
 import { ClarifyCard } from '@/ui/components/ClarifyCard'
 import { Composer } from '@/ui/components/Composer'
@@ -28,7 +31,13 @@ import { ScheduledJobCards, ScheduledJobProvider } from '@/ui/components/Schedul
 import { TranscriptEntryView } from '@/ui/components/TranscriptEntryView'
 import { WorkSection } from '@/ui/components/WorkSection'
 import { ARTIFACT_TOOLS } from '@/ui/artifacts'
-import { groupTranscript, type TranscriptRow, withArtifactRows, withScheduledJobRows } from '@/ui/transcript-rows'
+import {
+  groupTranscript,
+  type TranscriptRow,
+  withArtifactRows,
+  withCloudAppRows,
+  withScheduledJobRows
+} from '@/ui/transcript-rows'
 import { KeyboardInset } from '@/ui/keyboard'
 import { useTheme } from '@/ui/ThemeProvider'
 
@@ -106,6 +115,18 @@ export function ChatView({
   // tool can run for minutes with nothing streaming, and that is precisely when
   // someone reaches for cancel.
   const running = streaming || stream.turnActive
+
+  // A task waiting to leave for the cloud agent (§7.22). The host's tool call
+  // is blocked on it, so the turn is running for as long as one can exist.
+  const handoff = useHandoff(agent.scope ?? '', stale ? null : backend, id, running)
+  const handoffRequest = handoff.request
+  const respondToHandoff = handoff.respond.mutate
+  const answerHandoff = useCallback(
+    (decision: HandoffDecision) => {
+      if (handoffRequest) respondToHandoff({ request: handoffRequest, decision })
+    },
+    [handoffRequest, respondToHandoff]
+  )
 
   /**
    * The transcript's two states (§7.3).
@@ -252,7 +273,7 @@ export function ChatView({
 
   // An approval should be on screen, not appended below the fold. Keyed by id so
   // being asked a second time scrolls again.
-  const approvalId = stream.approval?.id ?? stream.clarify?.id
+  const approvalId = stream.approval?.id ?? stream.clarify?.id ?? handoffRequest?.id
   // One restored from the transcript is the reason this screen was opened at
   // all — you tapped a notification about it — so it scrolls whether or not you
   // were parked at the tail. A live one only follows the tail if you are
@@ -411,7 +432,7 @@ export function ChatView({
 
   const baseRows = useMemo(() => groupTranscript(stream.entries), [stream.entries])
   const rows = useMemo(
-    () => withScheduledJobRows(withArtifactRows(baseRows, artifacts.data?.artifacts ?? [])),
+    () => withCloudAppRows(withScheduledJobRows(withArtifactRows(baseRows, artifacts.data?.artifacts ?? []))),
     [baseRows, artifacts.data]
   )
   const artifactCount = artifacts.data?.total ?? 0
@@ -454,6 +475,8 @@ export function ChatView({
           <ArtifactCards artifacts={item.artifacts} />
         ) : item.kind === 'scheduled' ? (
           <ScheduledJobCards refs={item.refs} />
+        ) : item.kind === 'cloud-apps' ? (
+          <CloudAppCards apps={item.apps} />
         ) : (
           <TranscriptEntryView entry={item.entry} />
         )}
@@ -476,7 +499,7 @@ export function ChatView({
           subtitle={
             state === 'open' ? null : (
               <Text variant="monoSmall" color={theme.color.warning700}>
-                {stream.approval || stream.clarify ? 'blocked on you' : 'reconnecting…'}
+                {stream.approval || stream.clarify || handoffRequest ? 'blocked on you' : 'reconnecting…'}
               </Text>
             )
           }
@@ -577,6 +600,21 @@ export function ChatView({
                       </View>
                     ) : null}
 
+                    {/* Nothing has left for the cloud agent while this is up
+                        (§7.22): the text on it is all that would. */}
+                    {handoffRequest ? (
+                      <View style={styles.approval}>
+                        <HandoffCard
+                          key={handoffRequest.id}
+                          request={handoffRequest}
+                          hostName={server.host}
+                          busy={handoff.respond.isPending}
+                          error={handoff.respond.error ? handoff.respond.error.message : null}
+                          onRespond={answerHandoff}
+                        />
+                      </View>
+                    ) : null}
+
                     {/* A question halts the turn exactly as an approval does, so it
                         belongs in the same place, in the same shape. */}
                     {stream.clarify ? (
@@ -634,7 +672,7 @@ export function ChatView({
                   edge — the keyboard top while it animates — so the stack
                   rides the keyboard like the old flex layout did. */}
               <View style={styles.composerOverlay} onLayout={onOverlayLayout} pointerEvents="box-none">
-                {(stream.approval || stream.clarify) && manual ? <ApprovalNudge onPress={follow} /> : null}
+                {(stream.approval || stream.clarify || handoffRequest) && manual ? <ApprovalNudge onPress={follow} /> : null}
 
                 {/* The measured frame for the list's bottom padding: the bar's
                     full laid-out height, strip and queued notice included.
