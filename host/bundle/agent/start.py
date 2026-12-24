@@ -58,13 +58,18 @@ APPS_TOOLSET = "apps"
 # cloud agent is connected. The cloud agent never does: it could hand nothing
 # to anyone but itself, and it is given nothing this file does not name.
 HANDOFF_TOOLSET = "handoff"
+# And its third: one tool that lists the person's events between two dates,
+# from a file the sync writes and this container can only read. The private
+# agent gets it. The cloud agent never does: nothing that came from the
+# person's account is given to it.
+CALENDAR_TOOLSET = "calendar"
 # Every toolset the phone plugin brings. Hermes turns a plugin's toolset on by
 # itself unless it is "known" for the platform and left out of the platform's
 # list, so both agents are told of both names and each list says which it has.
-PLUGIN_TOOLSETS = [APPS_TOOLSET, HANDOFF_TOOLSET]
+PLUGIN_TOOLSETS = [APPS_TOOLSET, HANDOFF_TOOLSET, CALENDAR_TOOLSET]
 # What the private agent may do: read and write its memory, ask, and hand the
 # phone something it made. No shell, no files, no browser, nothing that sends.
-TOOLSETS = ["memory", "clarify", APPS_TOOLSET]
+TOOLSETS = ["memory", "clarify", APPS_TOOLSET, CALENDAR_TOOLSET]
 # One hand-off may wait ten minutes for the person's answer and fifteen for the
 # cloud agent's work. Hermes gives up on a tool call after seven unless told.
 HANDOFF_SECONDS = 1560

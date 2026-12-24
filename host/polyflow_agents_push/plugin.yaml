@@ -9,7 +9,8 @@ description: >
   under /api/plugins/polyflow_agents_push/ where devices register and artifacts live,
   the `apps` toolset: tools for the agent to build small apps the phone runs and
   to save a file by its content, and the `handoff` toolset: one tool with which the
-  private agent hands a task to the cloud agent once the person has read it.
+  private agent hands a task to the cloud agent once the person has read it, and
+  the `calendar` toolset: one tool that lists the person's events between two dates.
 author: Drew Swinney
 provides_tools:
   - app_create
@@ -19,6 +20,7 @@ provides_tools:
   - app_ui_reference
   - artifact_save
   - handoff_to_cloud
+  - calendar_events
 optional_env:
   - name: POLYFLOW_AGENTS_PUSH_HOME_CHANNEL
     description: "Cron delivery target for `deliver=polyflow_agents_push`. Any non-empty value; devices come from the registry, not from here."

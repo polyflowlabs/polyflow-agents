@@ -79,6 +79,16 @@ class Wiring(unittest.TestCase):
                    if any(v.get("source") == "sync-state" for v in service.get("volumes") or [])]
         self.assertEqual(holders, ["sync"])
 
+    def test_the_calendar_rows_are_written_by_the_sync_and_read_by_the_agent_alone(self) -> None:
+        mounts = {name: bool(v.get("read_only")) for name, service in self.services.items()
+                  for v in service.get("volumes") or [] if v.get("source") == "agenda"}
+        self.assertEqual(mounts, {"sync": False, "agent": True})
+        # The sync owns the folder, so it has to be the first to mount it.
+        self.assertIn("sync", self.services["agent"].get("depends_on") or {})
+        dockerfile = (HERE / "sync" / "Dockerfile").read_text()
+        self.assertIn("KNOWLEDGE_SYNC_AGENDA=/agenda/agenda.json", dockerfile)
+        self.assertRegex(dockerfile, r"chown ksync:ksync /state /agenda")
+
     def test_only_the_store_can_write_keys_or_read_its_own_data(self) -> None:
         for name, service in self.services.items():
             for volume in service.get("volumes") or []:
@@ -127,7 +137,7 @@ class Agent(unittest.TestCase):
         self.assertIn("  provider: openviking\n", text)
         tools = text[text.index("platform_toolsets:"):]
         self.assertEqual(re.findall(r"^  (\w+):$", tools, re.M), ["cli"])
-        self.assertEqual(re.findall(r"^    - (\w+)$", tools, re.M), ["memory", "clarify", "apps"])
+        self.assertEqual(re.findall(r"^    - (\w+)$", tools, re.M), ["memory", "clarify", "apps", "calendar"])
         # The store's key goes in the environment file, never in this one.
         self.assertEqual(re.findall(r"api_key: (\S+)", text), ["none"])
 
@@ -202,17 +212,24 @@ class Agent(unittest.TestCase):
 
         # No cloud agent connected: nothing to hand to, so no tool.
         self.assertNotIn("handoff", listed(start.config_yaml("m")))
-        self.assertEqual(listed(start.config_yaml("m", handoff=True)), ["memory", "clarify", "apps", "handoff"])
+        self.assertEqual(listed(start.config_yaml("m", handoff=True)), ["memory", "clarify", "apps", "calendar", "handoff"])
         # The cloud agent could only hand a task to itself, and is given nothing it is not named.
         for text in (self.cloud(), self.cloud("https://llm.example.com/v1")):
             self.assertNotIn("handoff", listed(text))
         self.assertNotIn("handoff", start.CLOUD_TOOLSETS)
+
+    def test_the_cloud_agent_is_never_given_the_calendar(self) -> None:
+        self.assertNotIn("calendar", start.CLOUD_TOOLSETS)
+        tools = self.cloud().split("platform_toolsets:")[1]
+        self.assertNotIn("calendar", re.findall(r"^    - (\w+)$", tools, re.M))
+        # Named as known for it all the same, or Hermes would turn it on by itself.
+        self.assertIn("    - calendar\n", self.cloud().split("platform_toolsets:")[0])
         # Leaving a plugin's toolset out of a list is not enough: Hermes turns
         # one on unless it is also named as known for the platform.
         for text in (start.config_yaml("m"), start.config_yaml("m", handoff=True), self.cloud()):
             known = text[text.index("known_plugin_toolsets:"):text.index("platform_toolsets:")]
             self.assertEqual(re.findall(r"^  (\w+):$", known, re.M), start.PLATFORMS)
-            self.assertEqual(re.findall(r"^    - (\w+)$", known, re.M), ["apps", "handoff"])
+            self.assertEqual(re.findall(r"^    - (\w+)$", known, re.M), ["apps", "handoff", "calendar"])
         # Whether there is a cloud agent is read at every start, from the same file the cloud profile is.
         source = (HERE / "agent" / "start.py").read_text()
         self.assertIn("config_yaml(model, handoff=CLOUD.exists())", source)

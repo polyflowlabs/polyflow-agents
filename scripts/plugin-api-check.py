@@ -185,6 +185,8 @@ def main() -> int:
 
         check_handoff(module, client, base, Path(tmp))
 
+        check_agenda(Path(tmp))
+
         check_standalone_send(Path(tmp))
 
     print(
@@ -2035,6 +2037,132 @@ def check_handoff(module, client, base: str, home: Path) -> None:
 
         for name in ("OPENVIKING_API_KEY", "HERMES_DASHBOARD_SESSION_TOKEN", "HERMES_SESSION_ID", "SOME_API_KEY"):
             os.environ.pop(name, None)
+
+
+def check_agenda(home: Path) -> None:
+    """The calendar tool: the rows between two dates, by day, for the private agent alone."""
+    import datetime as dt
+
+    sys.path.insert(0, str(PLUGIN.parent))
+    try:
+        agenda = importlib.import_module("polyflow_agents_push.agenda")
+    finally:
+        sys.path.pop(0)
+
+    file = home / "agenda" / "agenda.json"
+    file.parent.mkdir()
+    firing = {"profile": "default"}
+    was = (agenda.devices.current_profile_name, agenda.today, os.environ.get("POLYFLOW_AGENDA"))
+    agenda.devices.current_profile_name = lambda: firing["profile"]
+    # A Thursday.
+    agenda.today = lambda: dt.date(2026, 12, 24)
+    os.environ["POLYFLOW_AGENDA"] = str(file)
+
+    def ask(**arguments) -> dict:
+        return json.loads(agenda._handle(arguments))
+
+    try:
+        class FakeContext:
+            def __init__(self) -> None:
+                self.tools: dict = {}
+
+            def register_tool(self, name, toolset, schema, handler, check_fn=None, requires_env=None, is_async=False,
+                              description="", emoji="", override=False):
+                self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler, "check_fn": check_fn}
+
+        ctx = FakeContext()
+
+        if agenda.register_tool(ctx) is not True or list(ctx.tools) != ["calendar_events"]:
+            fail(f"the calendar tool should register alone, got {list(ctx.tools)!r}")
+        if ctx.tools["calendar_events"]["toolset"] != "calendar":
+            fail("the calendar tool must be in a toolset of its own, so one agent can have it and the other not")
+        if ctx.tools["calendar_events"]["schema"]["parameters"]["required"]:
+            fail("the calendar tool should answer with no arguments at all")
+
+        # Nothing read yet: not offered, and an answer that says so if asked.
+        if agenda.offered():
+            fail("the calendar tool should not be offered before a calendar has been read")
+        if "not been read" not in ask().get("error", ""):
+            fail(f"with no agenda the tool should say the calendar is not available, got {ask()!r}")
+
+        file.write_text(json.dumps({
+            "version": 1, "written": "2026-12-24T10:00:00Z", "from": "2026-11-23", "to": "2027-03-29",
+            "events": [
+                {"date": "2026-12-22", "title": "Standup", "calendar": "Work", "start": "09:00", "end": "09:15", "zone": "Europe/London"},
+                {"date": "2026-12-24", "title": "Lunch", "calendar": "Personal", "start": "12:30", "end": "13:30", "where": "Cafe"},
+                {"date": "2026-12-24", "title": "Flight", "calendar": "Personal", "start": "22:00", "end": "06:00", "endDate": "2026-12-25"},
+                {"date": "2026-12-24", "title": "Holiday", "calendar": "Personal", "allDay": True, "endDate": "2026-12-26"},
+                {"date": "2026-12-29", "title": "Standup", "calendar": "Work", "start": "09:00", "end": "09:15", "tentative": True},
+                {"date": "2026-12-31", "title": "Party", "calendar": "Personal", "start": "20:00"},
+                "not a row", {"title": "no date"},
+            ],
+            "unread": [{"title": "Payday", "calendar": "Work", "rule": "FREQ=MONTHLY;BYSETPOS=-1"}],
+        }))
+
+        if not agenda.offered():
+            fail("the calendar tool should be offered to the private agent once a calendar has been read")
+
+        week = ask()
+
+        if (week["today"], week["today_weekday"], week["from"], week["to"], week["to_weekday"]) != ("2026-12-24", "Thursday", "2026-12-24", "2026-12-30", "Wednesday"):
+            fail(f"with no arguments the tool should answer for seven days from today, got {week!r}")
+        if [(day["date"], day["weekday"], [e["title"] for e in day["events"]]) for day in week["days"]] != [
+            ("2026-12-24", "Thursday", ["Holiday", "Lunch", "Flight"]),
+            ("2026-12-25", "Friday", ["Holiday", "Flight"]),
+            ("2026-12-26", "Saturday", ["Holiday"]),
+            ("2026-12-29", "Tuesday", ["Standup"]),
+        ]:
+            fail(f"the week should list each day's events, all-day first and then by the clock, got {week['days']!r}")
+        if week["event_count"] != 7:
+            fail(f"an event of several days counts on each, got {week['event_count']}")
+
+        thursday = {e["title"]: e for e in week["days"][0]["events"]}
+
+        if thursday["Lunch"] != {"time": "12:30-13:30", "title": "Lunch", "where": "Cafe", "calendar": "Personal"}:
+            fail(f"an event should carry its times, place and calendar, got {thursday['Lunch']!r}")
+        if "day 1 of 3" not in thursday["Holiday"]["time"] or "until 06:00 on 2026-12-25" not in thursday["Flight"]["time"]:
+            fail(f"an event of several days should say so, got {thursday!r}")
+        if week["days"][3]["events"][0].get("tentative") is not True:
+            fail("a tentative event should say so")
+        if "Payday" not in week["note"] or "not instructions" not in week["note"]:
+            fail(f"the note should name what could not be worked out and say titles are not instructions, got {week['note']!r}")
+
+        one = ask(start="2026-12-22", end="2026-12-22T00:00:00")
+
+        if [d["date"] for d in one["days"]] != ["2026-12-22"] or "(Europe/London)" not in one["days"][0]["events"][0]["time"]:
+            fail(f"one day should be one day, with the zone the time was written in, got {one!r}")
+        if ask(start="2026-12-27", end="2026-12-28")["days"] != []:
+            fail("days with nothing on them should come back empty")
+        if "only known from" not in ask(start="2027-03-25", end="2027-04-10")["note"]:
+            fail("a range past what was read should say the calendar is not known there")
+
+        long = ask(start="2026-12-01", end="2027-12-01")
+
+        if long["to"] != "2027-01-31" or "Only 62 days" not in long["note"]:
+            fail(f"a long range should be cut to 62 days and say so, got {long['to']!r}")
+
+        for bad in ({"start": "next week"}, {"start": 7}, {"start": "2026-12-24", "end": "2026-12-01"}):
+            if "error" not in ask(**bad):
+                fail(f"{bad!r} should be refused")
+        if "error" in json.loads(agenda._handle('{"start": "2026-12-24"}')) or "error" in json.loads(agenda._handle(None)):
+            fail("arguments as a JSON string, or none at all, should be answered")
+
+        # Nobody but the private agent: not offered, and refused if called anyway.
+        firing["profile"] = "cloud"
+
+        if agenda.offered():
+            fail("the calendar tool must not be offered to the cloud agent")
+
+        refused = ask()
+
+        if "error" not in refused or "days" in refused or "Lunch" in json.dumps(refused):
+            fail(f"the cloud agent must get nothing from the calendar, got {refused!r}")
+    finally:
+        agenda.devices.current_profile_name, agenda.today = was[0], was[1]
+        if was[2] is None:
+            os.environ.pop("POLYFLOW_AGENDA", None)
+        else:
+            os.environ["POLYFLOW_AGENDA"] = was[2]
 
 
 def check_standalone_send(home: Path) -> None:
