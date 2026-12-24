@@ -36,6 +36,7 @@
     "check:discovery": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/node-resolve.mjs scripts/discovery-offline-check.mts",
     "check:plugin": "python3 scripts/plugin-api-check.py",
     "check:charm": "python3 scripts/charm-check.py",
+    "check:knowledge-sync": "python3 -W error host/knowledge_sync/test_sync.py",
     "check:listing": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/listing-check.mts"
   },
   "dependencies": {
