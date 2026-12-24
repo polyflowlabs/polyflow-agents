@@ -38,9 +38,13 @@ RESPONSE_FORMAT = (
     'after it, and no Markdown around it. It has two string fields, "short" and "full". '
     '"short" must be a conversational, self-contained spoken answer of about 15 words or '
     'fewer. "full" must contain the complete answer with any useful details.\n'
+    "For anything that changes (weather, news, scores, prices), look it up with a tool every time "
+    'before answering. If you can\'t, say so in "short"; never guess a figure.\n'
     'Add a third field, "widget", only in two cases. When the answer is the weather now: '
-    '{"kind": "weather", "temp": "39°", "condition": "clear", "high": "52°", "low": "31°", '
-    '"place": "Atlanta"}, where "condition" is one of clear, cloudy, rain, snow, storm or fog. '
+    # No real figures here: small models gave the example's back as the weather.
+    '{"kind": "weather", "temp": "<degrees now>°", "condition": "<condition>", '
+    '"high": "<today\'s high>°", "low": "<today\'s low>°", "place": "<city>"}, filled in from what '
+    'the tool returned, where "condition" is one of clear, cloudy, rain, snow, storm or fog. '
     'When the answer is one number or short figure: {"kind": "stat", "value": "3h 12m", '
     '"label": "until your flight"}, with "value" at most 8 characters. For any other answer, '
     'leave "widget" out.\n'
@@ -53,7 +57,7 @@ RESPONSE_FORMAT = (
 # What every later turn in a session carries instead (context.py).
 RESPONSE_REMINDER = (
     '(Reply in the same form as before: one JSON object with "short" and "full", and "widget", '
-    '"watch" or "unwatch" only where they apply.)'
+    '"watch" or "unwatch" only where they apply. Look up anything that changes; never guess it.)'
 )
 WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
 
@@ -127,7 +131,7 @@ def _widget(raw: Any) -> Optional[Dict[str, str]]:
         value = raw.get(key)
         return str(value).strip()[:limit] if isinstance(value, (str, int, float)) else ""
 
-    if raw.get("kind") == "weather" and field("temp", 8):
+    if raw.get("kind") == "weather" and any(c.isdigit() for c in field("temp", 8)):
         condition = field("condition", 12).lower()
         widget = {
             "kind": "weather",
