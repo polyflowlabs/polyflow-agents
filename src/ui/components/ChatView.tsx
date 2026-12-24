@@ -19,6 +19,7 @@ import { ApprovalCard, ApprovalNudge } from '@/ui/components/ApprovalCard'
 import { CloudAppCards } from '@/ui/components/CloudAppCards'
 import { HandoffCard } from '@/ui/components/HandoffCard'
 import { ArtifactCards } from '@/ui/components/ArtifactCards'
+import { ArtifactsButton } from '@/ui/components/ArtifactsButton'
 import { ClarifyCard } from '@/ui/components/ClarifyCard'
 import { Composer } from '@/ui/components/Composer'
 import { IconButton } from '@/ui/components/IconButton'
@@ -65,6 +66,7 @@ export function ChatView({
   stale = false,
   title,
   headerRight,
+  headerSideWidth,
   takesInbox = true,
   onMissing
 }: {
@@ -79,6 +81,8 @@ export function ChatView({
   title?: string
   /** In place of the artifacts button. */
   headerRight?: ReactNode
+  /** The header's side slots, when `headerRight` is more than one action. */
+  headerSideWidth?: number
   /**
    * Whether a message handed over through `chat-inbox` is this view's to send.
    *
@@ -495,6 +499,7 @@ export function ChatView({
           // connection for the same reason — it exists to report trouble, not
           // to fill the row.
           {...(title ? { title } : {})}
+          {...(headerSideWidth ? { sideWidth: headerSideWidth } : {})}
           onMenu={openSidebar}
           subtitle={
             state === 'open' ? null : (
@@ -510,25 +515,11 @@ export function ChatView({
             headerRight !== undefined ? (
               headerRight
             ) : backend?.capabilities.artifacts.store ? (
-              <View>
-                <IconButton
-                  name="box-archive"
-                  accessibilityLabel={artifactCount ? `${artifactCount} artifacts from this session` : 'Artifacts from this session'}
-                  edge="right"
-                  outlined
-                  onPress={() => router.push({ pathname: '/artifacts', params: { session: id } } as never)}
-                />
-                {/* The count, so the button says whether there is anything
-                    behind it before you tap. Absent at zero rather than "0":
-                    an empty badge is noise on every chat that made nothing. */}
-                {artifactCount > 0 ? (
-                  <View pointerEvents="none" style={[styles.badge, { backgroundColor: theme.color.secondary, borderColor: theme.color.bg }]}>
-                    <Text variant="tabLabel" color={theme.color.onAccent}>
-                      {artifactCount > 99 ? '99+' : String(artifactCount)}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
+              <ArtifactsButton
+                count={artifactCount}
+                of="this session"
+                onPress={() => router.push({ pathname: '/artifacts', params: { session: id } } as never)}
+              />
             ) : (
               <IconButton name="ellipsis" accessibilityLabel="Session options" edge="right" outlined />
             )
@@ -720,18 +711,6 @@ export function ChatView({
 }
 
 const styles = StyleSheet.create({
-  badge: {
-    position: 'absolute',
-    top: -2,
-    right: -4,
-    minWidth: 18,
-    height: 18,
-    paddingHorizontal: 4,
-    borderRadius: 9,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center'
-  },
   screen: { flex: 1 },
   flex: { flex: 1 },
   stage: { flex: 1 },

@@ -30,7 +30,7 @@ export function createMockProjects(options: { seed?: boolean; exampleSessionId?:
   let counter = 0
 
   let projects: Project[] = [
-    { id: MOCK_DEFAULT_PROJECT_ID, name: 'General', sessionId: null, updatedAt: started, isDefault: true, handoff: 'ask' }
+    { id: MOCK_DEFAULT_PROJECT_ID, name: 'General', sessionId: null, sessionIds: [], updatedAt: started, isDefault: true, handoff: 'ask' }
   ]
 
   if (options.seed !== false) {
@@ -38,6 +38,7 @@ export function createMockProjects(options: { seed?: boolean; exampleSessionId?:
       id: 'p-homelab0',
       name: 'Homelab',
       sessionId: options.exampleSessionId ?? null,
+      sessionIds: options.exampleSessionId ? [options.exampleSessionId] : [],
       updatedAt: started - 60 * 60_000,
       isDefault: false,
       handoff: 'ask'
@@ -74,6 +75,7 @@ export function createMockProjects(options: { seed?: boolean; exampleSessionId?:
         id: `p-${counter.toString(16).padStart(8, '0')}`,
         name,
         sessionId: null,
+        sessionIds: [],
         updatedAt: now(),
         isDefault: false,
         handoff: 'ask'
@@ -99,7 +101,9 @@ export function createMockProjects(options: { seed?: boolean; exampleSessionId?:
       const changed = name !== current.name || sessionId !== current.sessionId
       // Not a change to the conversation, so the project keeps its place in the list.
       const handoff = patch.handoff ?? current.handoff
-      const moved: Project = changed ? { ...current, name, sessionId, updatedAt: now() } : current
+      // Current first, then the ones it started fresh from, as the host keeps them.
+      const sessionIds = [...(sessionId ? [sessionId] : []), ...(current.sessionIds ?? []).filter(value => value !== sessionId)]
+      const moved: Project = changed ? { ...current, name, sessionId, sessionIds, updatedAt: now() } : current
       const next: Project = handoff !== moved.handoff && handoff !== undefined ? { ...moved, handoff } : moved
 
       projects = projects.map(project => (project.id === id ? next : project))

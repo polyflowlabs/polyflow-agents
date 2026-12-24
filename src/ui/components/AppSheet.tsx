@@ -16,6 +16,7 @@ import {
 } from '@/domain'
 import { type RecentPhotos, recentPhotos } from '@/platform/recent-photos'
 import { useBackend } from '@/state/ConnectionProvider'
+import { projectArtifactsRoute } from '@/state/artifacts'
 import { useAgents, useSelectAgent, useSelectedAgentOrNull } from '@/state/agents'
 import { useProjectActions, useProjectSelection, useProjectsState } from '@/state/projects'
 import { useSheet, type SheetRequest } from '@/state/sheet'
@@ -266,6 +267,8 @@ function ProjectSheet({ request, onDone }: { request: Extract<SheetRequest, { ki
       }
     ])
 
+  const artifactsRoute = projectArtifactsRoute(project)
+
   return (
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
       <Text variant="rowLabelStrong" numberOfLines={2}>
@@ -299,18 +302,16 @@ function ProjectSheet({ request, onDone }: { request: Extract<SheetRequest, { ki
         <SheetOption icon="pen" label="Rename" disabled={busy} onPress={() => setRenaming(true)} />
       )}
 
-      {/* The header's one action slot is this sheet's on home, so what the
-          conversation produced is reached from here instead. */}
-      {project.sessionId && backend?.capabilities.artifacts.store ? (
+      {/* Also on home's header; here so the sheet says everything a
+          project has. */}
+      {artifactsRoute && backend?.capabilities.artifacts.store ? (
         <SheetOption
           icon="box-archive"
-          label="Artifacts from this conversation"
+          label="Artifacts from this project"
           disabled={busy}
           onPress={() => {
-            const session = project.sessionId
-
             onDone()
-            router.push({ pathname: '/artifacts', params: { session } } as never)
+            router.push(artifactsRoute as never)
           }}
         />
       ) : null}

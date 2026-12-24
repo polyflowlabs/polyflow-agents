@@ -831,6 +831,7 @@ def list_rows(
     limit: int = 50,
     offset: int = 0,
     profile: Optional[str] = None,
+    session_ids: Optional[List[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Newest first, by last change. Returns `(rows, total)` so a page knows what it is a page of.
 
@@ -849,6 +850,17 @@ def list_rows(
     if session_id:
         clauses.append("session_id = ?")
         params.append(session_id)
+    # A project's artifacts: those of every conversation it has had. A list
+    # that is given and empty matches nothing, which is the right answer for
+    # a project that has not started a conversation.
+    if session_ids is not None:
+        wanted = [value for value in session_ids if value][:500]
+
+        if not wanted:
+            return [], 0
+
+        clauses.append(f"session_id IN ({', '.join('?' for _ in wanted)})")
+        params.extend(wanted)
     if kind:
         clauses.append("kind = ?")
         params.append(kind)

@@ -19,6 +19,8 @@ export interface ProjectRow {
   /** `""` for the default profile. */
   profile?: string
   sessionId?: string | null
+  /** Every session the project has had, current first. Absent on an older host. */
+  sessionIds?: string[]
   /** `ask`, `allow` or `never`; absent where this agent has nothing to hand off to. */
   handoff?: string
   createdAt?: number
@@ -29,7 +31,7 @@ export interface ProjectRow {
 export function toProject(row: unknown): Project | null {
   if (typeof row !== 'object' || row === null) return null
 
-  const { id, name, sessionId, updatedAt, handoff } = row as Partial<Record<keyof ProjectRow, unknown>>
+  const { id, name, sessionId, sessionIds, updatedAt, handoff } = row as Partial<Record<keyof ProjectRow, unknown>>
 
   if (typeof id !== 'string' || !id) return null
 
@@ -44,6 +46,7 @@ export function toProject(row: unknown): Project | null {
     sessionId: typeof sessionId === 'string' && sessionId ? sessionId : null,
     updatedAt: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0,
     isDefault,
+    ...(Array.isArray(sessionIds) ? { sessionIds: sessionIds.filter((value): value is string => typeof value === 'string' && value.length > 0) } : {}),
     // Only when the host said so, and never "allow" for the default project,
     // whatever the host said: that one always asks (§7.22).
     ...(isHandoffPolicy(handoff) ? { handoff: isDefault && handoff === 'allow' ? ('ask' as const) : handoff } : {})

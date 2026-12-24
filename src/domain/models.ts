@@ -623,6 +623,8 @@ export interface ArtifactVersion extends Artifact {
 
 export interface ArtifactQuery {
   sessionId?: SessionId
+  /** Everything a project has produced, across every conversation it has had. */
+  projectId?: string
   kind?: ArtifactKind
   limit?: number
   offset?: number
@@ -709,6 +711,14 @@ export interface Project {
   name: string
   /** The conversation so far, or null until the first message starts one. */
   sessionId: SessionId | null
+  /**
+   * Every conversation the project has had, the current one first.
+   *
+   * Absent on a host from before projects kept them. Present, it also says
+   * the host can list a project's artifacts (`ArtifactQuery.projectId`);
+   * absent, only the current conversation's can be asked for.
+   */
+  sessionIds?: SessionId[]
   /** Milliseconds, like every other time in the domain. */
   updatedAt: number
   /** The one every agent has. It cannot be renamed or deleted. */

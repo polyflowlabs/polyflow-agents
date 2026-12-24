@@ -448,10 +448,11 @@ export class HermesRest {
   // the plugin answers 404 to the list, which is how the screen tells "not set
   // up" from "broken", exactly as registration does.
 
-  listArtifacts(query: { session?: string; kind?: string; limit?: number; offset?: number } = {}): Promise<ArtifactsPage> {
+  listArtifacts(query: { session?: string; project?: string; kind?: string; limit?: number; offset?: number } = {}): Promise<ArtifactsPage> {
     const params = new URLSearchParams()
 
     if (query.session) params.set('session', query.session)
+    if (query.project) params.set('project', query.project)
     if (query.kind) params.set('kind', query.kind)
     if (query.limit !== undefined) params.set('limit', String(query.limit))
     if (query.offset) params.set('offset', String(query.offset))

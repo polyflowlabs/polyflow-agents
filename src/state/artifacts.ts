@@ -9,11 +9,12 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { AgentBackend, AppManifest, Artifact, ArtifactKind, ArtifactPage, ArtifactShare, ArtifactVersion, SessionId } from '@/domain'
+import type { AgentBackend, AppManifest, Artifact, ArtifactKind, ArtifactPage, ArtifactShare, ArtifactVersion, Project, SessionId } from '@/domain'
 
 /** Every artifact query for one agent — what a mutation invalidates. */
 export const artifactsRootKey = (scope: string) => ['agent', scope, 'artifacts'] as const
-export const artifactsKey = (scope: string, sessionId = '', kind = '') => ['agent', scope, 'artifacts', 'list', sessionId, kind] as const
+export const artifactsKey = (scope: string, sessionId = '', kind = '', projectId = '') =>
+  ['agent', scope, 'artifacts', 'list', sessionId, kind, projectId] as const
 export const artifactKey = (scope: string, id: string) => ['agent', scope, 'artifacts', 'one', id] as const
 export const appKey = (scope: string, id: string) => ['agent', scope, 'artifacts', 'app', id] as const
 export const artifactVersionsKey = (scope: string, id: string) => ['agent', scope, 'artifacts', 'versions', id] as const
@@ -56,12 +57,36 @@ export function artifactsNotInstalled(error: unknown): boolean {
 
 export interface ArtifactListQuery {
   sessionId?: SessionId
+  projectId?: string
   kind?: ArtifactKind
+}
+
+/**
+ * What to ask for to see what a project has produced, or null for nothing.
+ *
+ * The whole project where the host can answer that, which it says by listing
+ * the project's conversations. Otherwise the current conversation, which is
+ * all an older host can be asked about; and nothing at all for a project
+ * that has not started one there.
+ */
+export function projectArtifactsQuery(project: Pick<Project, 'id' | 'sessionId' | 'sessionIds'>): ArtifactListQuery | null {
+  if (project.sessionIds) return { projectId: project.id }
+
+  return project.sessionId ? { sessionId: project.sessionId } : null
+}
+
+/** The same question as a route: the Artifacts screen, scoped to the project. */
+export function projectArtifactsRoute(project: Pick<Project, 'id' | 'sessionId' | 'sessionIds'>) {
+  const query = projectArtifactsQuery(project)
+
+  if (!query) return null
+
+  return { pathname: '/artifacts', params: query.projectId ? { project: query.projectId } : { session: query.sessionId! } } as const
 }
 
 export function useArtifacts(scope: string, backend: AgentBackend | null, query: ArtifactListQuery = {}) {
   return useQuery<ArtifactPage>({
-    queryKey: artifactsKey(scope, query.sessionId ?? '', query.kind ?? ''),
+    queryKey: artifactsKey(scope, query.sessionId ?? '', query.kind ?? '', query.projectId ?? ''),
     enabled: supportsArtifacts(backend),
     queryFn: () => backend!.listArtifacts({ ...query, limit: 200 }),
     // A missing plugin is a stable fact about the host, not something a retry

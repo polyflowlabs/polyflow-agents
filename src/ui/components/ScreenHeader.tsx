@@ -136,6 +136,7 @@ export function ScreenHeader({
   onMenu,
   titleVariant,
   right,
+  sideWidth,
   insetTop = true
 }: {
   /** Absent on a screen whose content already names itself. */
@@ -157,6 +158,11 @@ export function ScreenHeader({
    */
   titleVariant?: 'screen' | 'sub'
   right?: ReactNode
+  /**
+   * How wide each side of a centred title is, when `right` is more than one
+   * action. Both sides take it, so the title stays centred on the screen.
+   */
+  sideWidth?: number
   /**
    * Whether to reserve room for the status bar.
    *
@@ -211,7 +217,7 @@ export function ScreenHeader({
             not on whatever space the two controls happen to leave. A left-aligned
             one must not have them: the title sits directly against the chevron,
             and `TITLE_INDENT` is derived from exactly that. */}
-        {centred ? <View style={styles.side}>{leftControl}</View> : leftControl}
+        {centred ? <View style={[styles.side, sideWidth ? { width: sideWidth } : null]}>{leftControl}</View> : leftControl}
 
         {/* Chat has none: the session's name is already the thing you tapped
             to get here, and repeating it over the transcript spent the widest
@@ -229,7 +235,7 @@ export function ScreenHeader({
           <View style={styles.title} />
         )}
 
-        {centred ? <View style={[styles.side, styles.sideRight]}>{right}</View> : right}
+        {centred ? <View style={[styles.side, styles.sideRight, sideWidth ? { width: sideWidth } : null]}>{right}</View> : right}
       </View>
 
       {subtitle ? (
