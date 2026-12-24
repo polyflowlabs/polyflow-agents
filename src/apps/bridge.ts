@@ -330,4 +330,32 @@ export const APP_BRIDGE_SCRIPT = `(function(){
     try { Object.defineProperty(navigator, media[j], { value: undefined, writable: false, configurable: false }); } catch (error) {}
     try { Object.defineProperty(Object.getPrototypeOf(navigator), media[j], { value: undefined, writable: false, configurable: false }); } catch (error) {}
   }
+  // An app is a screen, not a page to be read: it does not zoom. A double tap
+  // on a button would otherwise magnify the page under the finger. The page's
+  // own viewport tag is replaced, since the last one wins and the agent may
+  // have written one that allows scaling; the touch rule is what stops the
+  // double tap and the pinch where the engine ignores the tag.
+  if (typeof document !== 'undefined') {
+    var still = function () {
+      try {
+        var head = document.head || document.documentElement;
+        if (!head) return;
+        var old = document.querySelectorAll('meta[name="viewport"]');
+        for (var k = 0; k < old.length; k++) { if (old[k].parentNode) old[k].parentNode.removeChild(old[k]); }
+        var meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+        head.appendChild(meta);
+        var style = document.createElement('style');
+        style.textContent = 'html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%}';
+        head.appendChild(style);
+      } catch (error) {}
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', still);
+    else still();
+    var pinch = ['gesturestart', 'gesturechange', 'gestureend'];
+    for (var g = 0; g < pinch.length; g++) {
+      document.addEventListener(pinch[g], function (event) { event.preventDefault(); }, { passive: false });
+    }
+  }
 })();true;`

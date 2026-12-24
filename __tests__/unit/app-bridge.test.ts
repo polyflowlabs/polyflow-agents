@@ -288,6 +288,34 @@ describe('the page\'s half of the bridge', () => {
     return { window, navigator, posted, polyflow, reply }
   }
 
+  it('replaces the page\'s viewport with one that does not zoom, and refuses the pinch', () => {
+    const removed: string[] = []
+    const added: { tag: string; name?: string; content?: string; textContent?: string }[] = []
+    const listeners: Record<string, (event: { preventDefault(): void }) => void> = {}
+    const own = { parentNode: { removeChild: () => removed.push('own') } }
+    const document = {
+      readyState: 'complete',
+      head: { appendChild: (node: (typeof added)[number]) => added.push(node) },
+      querySelectorAll: (selector: string) => (selector === 'meta[name="viewport"]' ? [own] : []),
+      createElement: (tag: string) => ({ tag }),
+      addEventListener: (name: string, handler: (event: { preventDefault(): void }) => void) => {
+        listeners[name] = handler
+      }
+    }
+    const window: Record<string, unknown> = { ReactNativeWebView: { postMessage: () => undefined } }
+
+    vm.runInContext(APP_BRIDGE_SCRIPT, vm.createContext({ window, navigator: {}, document, Promise, JSON, Object, Error, String }))
+
+    expect(removed).toEqual(['own'])
+    expect(added.find(node => node.tag === 'meta')).toMatchObject({ name: 'viewport', content: expect.stringContaining('user-scalable=no') })
+    expect(added.find(node => node.tag === 'style')?.textContent).toContain('touch-action:pan-x pan-y')
+
+    let prevented = 0
+
+    listeners.gesturestart({ preventDefault: () => prevented++ })
+    expect(prevented).toBe(1)
+  })
+
   it('posts each call in the shape the phone reads', () => {
     const { posted, polyflow } = page()
 
