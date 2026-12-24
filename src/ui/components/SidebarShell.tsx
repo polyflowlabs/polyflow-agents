@@ -87,6 +87,6 @@ export function SidebarShell({ sidebar, children }: { sidebar: ReactNode; childr
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  drawer: { ...StyleSheet.absoluteFillObject, right: undefined },
+  drawer: { ...StyleSheet.absoluteFill, right: undefined },
   page: { flex: 1 }
 })

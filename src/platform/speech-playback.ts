@@ -39,7 +39,7 @@ export async function playSpeech(dataUrl: string, mimeType: string): Promise<voi
   const extension = EXTENSIONS[mimeType.split(';')[0].trim().toLowerCase()] ?? 'mp3'
   const file = new File(Paths.cache, `spoken-reply-${Date.now()}.${extension}`)
 
-  file.write(base64, { encoding: 'base64' })
+  await file.write(base64, { encoding: 'base64' })
 
   // The voice screen leaves the session able to record, and on iOS a
   // record-capable session plays through the earpiece rather than the

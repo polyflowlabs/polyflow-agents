@@ -454,7 +454,7 @@ export function Sheet({
 }
 
 const styles = StyleSheet.create({
-  scrim: { ...StyleSheet.absoluteFillObject },
+  scrim: { ...StyleSheet.absoluteFill },
   mover: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   panel: {
     borderTopLeftRadius: 24,

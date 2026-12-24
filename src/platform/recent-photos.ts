@@ -20,7 +20,9 @@
  * chose to expose is exactly the set of recents worth showing.
  */
 
-import * as MediaLibrary from 'expo-media-library'
+// The API this file was written against. SDK 58 moved it to `/legacy` and
+// put a different, class-based one at the package's root.
+import * as MediaLibrary from 'expo-media-library/legacy'
 import { Platform } from 'react-native'
 
 import { type PickedImage, prepareImage } from './image-attachments'
