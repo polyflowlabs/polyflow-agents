@@ -7,6 +7,7 @@ that keeps the store and the mail password private.
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -162,6 +163,28 @@ class Agent(unittest.TestCase):
             start.CLOUD_TOOLSETS,
             ["terminal", "file", "code_execution", "computer_use", "web", "skills", "todo", "memory", "session_search", "clarify", "apps"],
         )
+
+    def test_the_cloud_agent_is_given_the_phone_plugin_and_no_other(self) -> None:
+        # Hermes loads a profile's plugins from the profile's own folder, so a
+        # toolset in the cloud agent's config has no tools behind it unless
+        # the plugin is there too.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "plugins" / start.SHARED_PLUGIN).mkdir(parents=True)
+            (home / "plugins" / "something_private").mkdir()
+            profile = home / "profiles" / "cloud"
+            profile.mkdir(parents=True)
+            before = start.HOME
+            start.HOME = home
+            try:
+                for _ in range(2):  # every start, over what the last one left
+                    start.share_plugin(profile, os.getuid(), os.getgid())
+            finally:
+                start.HOME = before
+            self.assertEqual([p.name for p in (profile / "plugins").iterdir()], ["polyflow_agents_push"])
+            self.assertEqual((profile / "plugins" / "polyflow_agents_push").resolve(), (home / "plugins" / "polyflow_agents_push").resolve())
 
     def test_the_apps_tools_only_write_into_the_plugins_store(self) -> None:
         # What lets the cloud agent have them: the module that holds the tools

@@ -237,6 +237,38 @@ def prepare_watch(uid: int, gid: int) -> str:
     return token
 
 
+# The one plugin the cloud agent is given. Named, not "whatever is installed":
+# a plugin added later for the private agent must not reach the cloud agent by
+# being copied into a folder.
+SHARED_PLUGIN = "polyflow_agents_push"
+
+
+def share_plugin(profile: Path, uid: int, gid: int) -> None:
+    """Let the cloud agent load the phone plugin.
+
+    Hermes finds plugins per profile: a profile's turns see what is under its
+    own `plugins/`, whatever the profile's config says is enabled. Without
+    this the cloud agent had the `apps` toolset in its config and no tools
+    behind it, so asked for an app it wrote a file in the sandbox, where the
+    phone cannot reach.
+
+    A link, not a copy: one plugin on disk, replaced in one place when the
+    image is. What the plugin keeps (apps, devices) stays in the one store
+    under the main home either way; it asks Hermes for the process's home,
+    not the profile's.
+    """
+    folder = profile / "plugins"
+    folder.mkdir(exist_ok=True)
+    os.chown(folder, uid, gid)
+    link = folder / SHARED_PLUGIN
+    if link.is_symlink() or link.exists():
+        if link.is_dir() and not link.is_symlink():
+            shutil.rmtree(link)
+        else:
+            link.unlink()
+    link.symlink_to(HOME / "plugins" / SHARED_PLUGIN)
+
+
 def prepare() -> str:
     if not LOGIN.exists():
         sys.exit("No login yet. Start the bundle with `polyflow-host up`, which makes one.")
@@ -305,6 +337,7 @@ def prepare_cloud(uid: int, gid: int) -> None:
         path.mkdir(exist_ok=True)
         os.chown(path, uid, gid)
     write_private(profile / "config.yaml", cloud_yaml(cloud["MODEL"], cloud.get("URL", ""), key_file))
+    share_plugin(profile, uid, gid)
     name = CLOUD_KEY if cloud.get("URL") else "OPENROUTER_API_KEY"
     set_env(profile / ".env", {name: cloud["KEY"]}, (CLOUD_KEY, "OPENROUTER_API_KEY"))
 
