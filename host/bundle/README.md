@@ -25,7 +25,7 @@ phone app with this machine's address, port 9119, and those two.
 | `model` | The chat model (llama.cpp) | No |
 | `embed` | The embedding model, on the processor | No |
 | `store` | OpenViking, the knowledge store | No |
-| `sync` | Reads a mailbox and calendars, read-only, every 15 minutes ([`../knowledge_sync`](../knowledge_sync)) | Yes, to your mail and calendar servers |
+| `sync` | Reads a mailbox and calendars, read-only, every 15 minutes, and without a pause while a first pass still has mail waiting ([`../knowledge_sync`](../knowledge_sync)) | Yes, to your mail and calendar servers |
 | `agent` | Hermes, with both agents and the phone and watch plugin | Yes: the cloud agent's model, and push notifications |
 | `sandbox` | Where the cloud agent's shell, files, code and desktop run | Yes; it cannot reach the models or the store |
 | `door` | Forwards port 9119 to the agent and port 9121 to its watch door; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |

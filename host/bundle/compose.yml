@@ -93,6 +93,7 @@ services:
       store: { condition: service_healthy }
     environment:
       SYNC_EVERY: ${POLYFLOW_SYNC_EVERY:-900}
+      SYNC_MAX: ${POLYFLOW_SYNC_MAX:-100}
     volumes:
       - sync-state:/state
       - keys:/keys:ro
