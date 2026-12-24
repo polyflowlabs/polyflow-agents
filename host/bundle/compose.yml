@@ -7,7 +7,7 @@
 #
 #   private   has no route out of this machine. The models and the store are
 #             on it and on nothing else: what they hold cannot be sent anywhere.
-#   egress    reaches the internet. The sync (to read Google), the one-off
+#   egress    reaches the internet. The sync (to read mail and calendars), the one-off
 #             model download and the sandbox are on it.
 #
 # Hermes is on both: its private agent reads the store, its cloud agent talks
@@ -15,7 +15,7 @@
 # and file tools run in the sandbox, which is not on the private network and
 # holds no key.
 #
-# The Google token lives in the `sync-state` volume, which the sync container
+# The mail password lives in the `sync-state` volume, which the sync container
 # alone mounts.
 name: polyflow-host
 

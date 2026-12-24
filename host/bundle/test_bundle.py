@@ -2,7 +2,7 @@
 """The bundle's rules, without starting a container: `python3 host/bundle/test_bundle.py`.
 
 Two things here must not drift: which model a machine is given, and the wiring
-that keeps the store and the token private.
+that keeps the store and the mail password private.
 """
 
 import importlib.util
@@ -73,7 +73,7 @@ class Wiring(unittest.TestCase):
             self.assertEqual(self.networks(name), ["private"], name)
             self.assertFalse(self.services[name].get("ports"), f"{name} publishes no port of its own")
 
-    def test_only_the_sync_holds_the_token(self) -> None:
+    def test_only_the_sync_holds_the_mail_password(self) -> None:
         holders = [name for name, service in self.services.items()
                    if any(v.get("source") == "sync-state" for v in service.get("volumes") or [])]
         self.assertEqual(holders, ["sync"])

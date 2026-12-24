@@ -1,5 +1,5 @@
 [Unit]
-Description=Gmail and Google Calendar into the knowledge store (read-only)
+Description=Mail and calendars into the knowledge store (read only)
 After=network-online.target
 Wants=network-online.target
 
