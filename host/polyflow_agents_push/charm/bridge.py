@@ -20,6 +20,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from . import protocol, store, triage
 from .gate import Gate, Proposal
 from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
+from .models import Models, split_id
 from .voices import SAMPLE, STREAM_RATE, Voices
 
 logger = logging.getLogger(__name__)
@@ -218,8 +219,13 @@ class Bridge:
         require_token: bool = True,
         facts: Callable[[], Awaitable[str]] = _sweep_facts,
         voices: Optional[Voices] = None,
+        models: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         self.hermes = hermes
+        # The models a device may move its conversation between (§4.3);
+        # `models` is the list to offer in place of what the host reports.
+        self.models = Models(hermes, models)
+        hermes.session_model = self._session_model
         # The voices a device may choose between; None is Hermes's voice only.
         self.voices = voices
         self.gate = gate
@@ -479,6 +485,8 @@ class Bridge:
         # The voices on offer, and this device's choice ("" is the host's own).
         offered = await self.voices.offered() if self.voices else []
         chosen = self.voices.chosen(device.id) if self.voices else ""
+        models = await self.models.offered()
+        model = self.models.chosen(device.id)
         await device.send(
             "welcome",
             v=version,
@@ -487,6 +495,8 @@ class Bridge:
             accent=self.accent,
             voices=offered,
             voice=chosen if any(v["id"] == chosen for v in offered) else "",
+            models=models,
+            model=model if any(m["id"] == model for m in models) else "",
         )
         await self.flush(device)
 
@@ -560,6 +570,9 @@ class Bridge:
 
         elif kind == "voice.set":
             await self._set_voice(device, protocol.opt_str(frame, "voice", 32) or "")
+
+        elif kind == "model.set":
+            await self._set_model(device, protocol.opt_str(frame, "model", 96) or "")
 
         elif kind == "snap.start":
             device.snap = bytearray()
@@ -806,6 +819,43 @@ class Bridge:
             self._stop_speech(device)
             device.speech = asyncio.create_task(self._speak(device, SAMPLE, ends_turn=False))
 
+    def _session_model(self, conversation: str) -> Optional[Tuple[str, str]]:
+        """The model a watch's conversation was moved to, for the host to put
+        back when it opens that session afresh."""
+        if not conversation.startswith("charm:"):
+            return None
+
+        chosen = self.models.chosen(conversation[len("charm:") :])
+
+        return split_id(chosen) if chosen else None
+
+    async def _set_model(self, device: Device, model: str) -> None:
+        """The device chose a model ("" for the host's own): move its
+        conversation there. The host has the last word, and the device is
+        told which model it is on either way."""
+        offered = await self.models.offered()
+        before = self.models.chosen(device.id)
+        before = before if any(m["id"] == before for m in offered) else ""
+        target = model or self.models.own()
+        problem = ""
+
+        if model and not any(m["id"] == model for m in offered):
+            problem = "That model is not available"
+        elif target:
+            try:
+                problem = await self.hermes.set_model(self._conversation(device), *split_id(target))
+            except Exception:
+                logger.warning("[charm] could not switch %s to %s", device.id, target, exc_info=True)
+                problem = "Couldn't switch models"
+
+        if problem:
+            await device.send("model", model=before, error=protocol.clamp_text(problem, 60))
+            return
+
+        self.models.choose(device.id, model)
+        logger.info("[charm] %s chose model %s", device.id, model or "(host default)")
+        await device.send("model", model=model)
+
     async def _clips(self, device: Device, text: str) -> AsyncIterator[Tuple[str, bytes, bool]]:
         """The speech for one run of text as (mime, audio, whether it is the
         last): in the device's chosen voice, or failing that in Hermes's. A
@@ -1027,6 +1077,7 @@ def get_bridge() -> Bridge:
             accent=str(config.get("accent") or "#7C5CFF"),
             require_token=not config.get("insecure_dev", False),
             voices=voices_from_config(config),
+            models=config.get("models") if isinstance(config.get("models"), list) else None,
         )
 
     return _bridge
