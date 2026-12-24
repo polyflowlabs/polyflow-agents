@@ -2104,26 +2104,30 @@ def check_agenda(home: Path) -> None:
 
         week = ask()
 
-        if (week["today"], week["today_weekday"], week["from"], week["to"], week["to_weekday"]) != ("2026-12-24", "Thursday", "2026-12-24", "2026-12-30", "Wednesday"):
-            fail(f"with no arguments the tool should answer for seven days from today, got {week!r}")
+        if (week["today"], week["today_weekday"], week["from"], week["to"], week["to_weekday"]) != ("2026-12-24", "Thursday", "2026-12-21", "2026-12-27", "Sunday"):
+            fail(f"with no arguments the tool should answer for this week, Monday to Sunday, got {week!r}")
         if [(day["date"], day["weekday"], [e["title"] for e in day["events"]]) for day in week["days"]] != [
+            ("2026-12-22", "Tuesday", ["Standup"]),
             ("2026-12-24", "Thursday", ["Holiday", "Lunch", "Flight"]),
             ("2026-12-25", "Friday", ["Holiday", "Flight"]),
             ("2026-12-26", "Saturday", ["Holiday"]),
-            ("2026-12-29", "Tuesday", ["Standup"]),
         ]:
             fail(f"the week should list each day's events, all-day first and then by the clock, got {week['days']!r}")
         if week["event_count"] != 7:
             fail(f"an event of several days counts on each, got {week['event_count']}")
 
-        thursday = {e["title"]: e for e in week["days"][0]["events"]}
+        thursday = {e["title"]: e for e in week["days"][1]["events"]}
 
         if thursday["Lunch"] != {"time": "12:30-13:30", "title": "Lunch", "where": "Cafe", "calendar": "Personal"}:
             fail(f"an event should carry its times, place and calendar, got {thursday['Lunch']!r}")
         if "day 1 of 3" not in thursday["Holiday"]["time"] or "until 06:00 on 2026-12-25" not in thursday["Flight"]["time"]:
             fail(f"an event of several days should say so, got {thursday!r}")
-        if week["days"][3]["events"][0].get("tentative") is not True:
-            fail("a tentative event should say so")
+        ahead = ask(start="2026-12-24")
+
+        if (ahead["from"], ahead["to"]) != ("2026-12-24", "2026-12-30") or ahead["days"][-1]["events"][0].get("tentative") is not True:
+            fail(f"a start alone should answer for seven days from it, and a tentative event should say so, got {ahead!r}")
+        if (ask(end="2026-12-26")["from"], ask(end="2026-12-20")["from"]) != ("2026-12-24", "2026-12-20"):
+            fail("an end alone should answer from today, or for that day when it has passed")
         if "Payday" not in week["note"] or "not instructions" not in week["note"]:
             fail(f"the note should name what could not be worked out and say titles are not instructions, got {week['note']!r}")
 
