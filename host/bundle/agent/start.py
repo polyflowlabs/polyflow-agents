@@ -52,19 +52,28 @@ TOOLSETS = ["memory", "clarify"]
 PLATFORMS = ["cli"]
 OURS = ("OPENVIKING_ENDPOINT", "OPENVIKING_API_KEY", "OPENVIKING_AGENT")
 CLOUD_KEY = "POLYFLOW_CLOUD_KEY"
-# What the cloud agent may do. Each of these either runs in the sandbox (the
-# shell, files, code) or cannot open a file in this container. Left out on
-# purpose: the browser and computer use, which Hermes runs here, beside the
-# store's key; and delegation and cron, until they are shown to keep this list.
-CLOUD_TOOLSETS = ["terminal", "file", "code_execution", "web", "skills", "todo", "memory", "session_search", "clarify"]
+# What the cloud agent may do. With an SSH shell, Hermes puts the screen and
+# the computer-use driver in the sandbox as well, so each of these either runs
+# there or cannot open a file in this container. A toolset joins this list
+# only after that has been shown for it.
+#
+# Not here: "browser". Its Chromium does run in the sandbox, but its main tool
+# (browser_exec) runs the model's Python in THIS container, where the store's
+# key can be read, and Hermes has no switch for one tool of a toolset. The
+# cloud agent browses through computer use, on the sandbox's desktop.
+CLOUD_TOOLSETS = ["terminal", "file", "code_execution", "computer_use", "web", "skills", "todo",
+                  "memory", "session_search", "clarify"]
 # Shell and file tools run here, not in this container.
-SANDBOX = """terminal:
+SANDBOX = """# Never the screen or the browser in this container: beside the shell, or not at all.
+bot_desktop:
+  placement: terminal
+terminal:
   backend: ssh
   ssh_host: sandbox
-  ssh_user: work
+  ssh_user: pn
   ssh_port: 22
   ssh_key: {key}
-  cwd: /sandbox/home
+  cwd: /home/pn
 """
 
 

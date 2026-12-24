@@ -89,7 +89,7 @@ class Wiring(unittest.TestCase):
     def test_the_sandbox_is_off_the_private_network_and_holds_no_secret(self) -> None:
         self.assertEqual(self.networks("sandbox"), ["egress"])
         mounts = {v.get("source"): bool(v.get("read_only")) for v in self.services["sandbox"].get("volumes") or []}
-        self.assertEqual(mounts, {"sandbox": False, "sandbox-auth": True})
+        self.assertEqual(mounts, {"sandbox": False, "sandbox-home": False, "sandbox-auth": True})
         self.assertFalse(self.services["sandbox"].get("ports"))
 
     def test_only_the_cloud_step_can_write_the_provider_key(self) -> None:
@@ -144,8 +144,12 @@ class Agent(unittest.TestCase):
         tools = re.findall(r"^    - (\w+)$", text[text.index("platform_toolsets:"):], re.M)
         self.assertEqual(tools, start.CLOUD_TOOLSETS)
         # These run inside Hermes's own container, beside the store's key.
-        for local in ("browser", "computer_use", "vision", "delegation", "cronjob"):
+        # "browser" runs the model's Python inside Hermes's own container, beside
+        # the store's key; the others have not been shown to stay out of it.
+        for local in ("browser", "vision", "delegation", "cronjob"):
             self.assertNotIn(local, tools)
+        self.assertIn("computer_use", tools)
+        self.assertIn("bot_desktop:\n  placement: terminal\n", text)
 
     def test_the_cloud_agent_knows_nothing_of_the_store(self) -> None:
         for text in (self.cloud(), self.cloud("https://llm.example.com/v1")):

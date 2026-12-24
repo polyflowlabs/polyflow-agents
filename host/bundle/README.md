@@ -10,7 +10,8 @@ everything else. Linux first; it also runs under Docker Desktop on a Mac, on the
 ```
 
 The first start downloads the models (1 to 10 GB, by the size chosen) and
-Hermes (1.4 GB), and builds five images. After that it starts in under a
+Hermes (1.4 GB) and its desktop sandbox (about as much again), and builds five
+images. After that it starts in under a
 minute, and comes back by itself after a restart of the machine.
 
 It ends by showing a username and a password, **once**. Add a server in the
@@ -26,7 +27,7 @@ phone app with this machine's address, port 9119, and those two.
 | `store` | OpenViking, the knowledge store | No |
 | `sync` | Reads Gmail and Google Calendar, read-only, every 15 minutes ([`../knowledge_sync`](../knowledge_sync)) | Yes, to Google |
 | `agent` | Hermes, with both agents and the phone and watch plugin | Yes: the cloud agent's model, and push notifications |
-| `sandbox` | Where the cloud agent's shell, file and code tools run | Yes; it cannot reach the models or the store |
+| `sandbox` | Where the cloud agent's shell, files, code and desktop run | Yes; it cannot reach the models or the store |
 | `door` | Forwards port 9119 to the agent; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |
 
 ## The privacy rule is the wiring
@@ -35,7 +36,7 @@ phone app with this machine's address, port 9119, and those two.
   machine**. Text that reaches them cannot be sent anywhere by them.
 - The private agent has **no shell, no file tools and no browser**: it reads
   and writes its memory, and asks.
-- The cloud agent's shell, file and code tools **run in the sandbox**, a
+- The cloud agent's shell, files, code and desktop **run in the sandbox**, a
   separate container that is not on the private network and holds no key. It
   has no memory provider and no key to the store. See "Two agents" for what
   this does and does not promise.
@@ -92,7 +93,7 @@ The app shows one server with two agents.
 |---|---|---|
 | Model | The local one | The provider you connect |
 | Memory | The store: your mail and calendar | Its own notes; no key to the store |
-| Tools | Memory and questions | Shell, files, code, web, skills |
+| Tools | Memory and questions | Shell, files, code, computer use, web, skills |
 | Where its tools run | Nowhere: it has none that run | The sandbox |
 
 ```bash
@@ -110,11 +111,15 @@ process in one container, which holds the store's key. So the rule is about
 what the cloud agent can do there, not about a wall between two machines:
 
 - What it runs, it runs in the sandbox: a different container, with no key in
-  it and no route to the store or the models.
+  it and no route to the store or the models. That includes the desktop it
+  sees and clicks in computer use, and the browser on that desktop.
 - Its web tool refuses private addresses and local files.
 - The tools that Hermes would run in its own container are **not given to
-  it**: the browser, computer use, image reading, and for now delegation and
-  scheduled jobs. Add one to `CLOUD_TOOLSETS` in
+  it**. The one that matters is the `browser` toolset: its Chromium runs in
+  the sandbox, but the Python the model writes for it runs in Hermes's
+  container, where it could read the store's key. The cloud agent browses
+  through computer use instead. Image reading, delegation and scheduled jobs
+  are left out until they are checked. Add one to `CLOUD_TOOLSETS` in
   [`agent/start.py`](agent/start.py) only after showing it cannot read a file
   there.
 - Hermes downloads nothing into itself after the image is built.

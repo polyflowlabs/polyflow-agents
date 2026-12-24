@@ -154,12 +154,18 @@ services:
     network_mode: none
     restart: "no"
 
-  # Where the cloud agent's shell and file tools run. Not on the private
-  # network, and nothing secret is mounted in it.
+  # Where the cloud agent's shell, files, browser and desktop run. Not on the
+  # private network, and nothing secret is mounted in it.
   sandbox:
-    build: ./sandbox
+    build:
+      context: ./sandbox
+      args:
+        SANDBOX_IMAGE: ${POLYFLOW_SANDBOX_IMAGE:-nousresearch/hermes-sandbox:desktop}
+    # A browser needs more shared memory than a container is given.
+    shm_size: 1gb
     volumes:
       - sandbox:/sandbox
+      - sandbox-home:/home/pn
       - sandbox-auth:/auth:ro
     networks: [egress]
     restart: unless-stopped
@@ -194,4 +200,5 @@ volumes:
   login:
   cloud:
   sandbox:
+  sandbox-home:
   sandbox-auth:
