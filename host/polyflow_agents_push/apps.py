@@ -101,7 +101,9 @@ _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 # every spelling of an IPv4 address (`127.0.0.1`, `2130706433`, `0x7f.1`),
 # since each ends in a label of digits or hex.
 _TLD = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$")
-_DATA_KEY = re.compile(r"^[A-Za-z0-9._:-]{1,%d}$" % MAX_DATA_KEY_LENGTH)
+# Not starting with a dot or a dash: a key is the last piece of a URL, and
+# "." and ".." are pieces a client folds away before the request is made.
+_DATA_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,%d}$" % (MAX_DATA_KEY_LENGTH - 1))
 _APP_ID = re.compile(r"^[0-9a-f]{24}$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -727,7 +729,10 @@ def _connect() -> sqlite3.Connection:
 
 def clean_data_key(value: Any) -> str:
     if not isinstance(value, str) or not _DATA_KEY.match(value):
-        raise AppError(f"a key is 1 to {MAX_DATA_KEY_LENGTH} letters, digits, dot, dash, underscore or colon")
+        raise AppError(
+            f"a key is 1 to {MAX_DATA_KEY_LENGTH} letters, digits, dot, dash, underscore or colon, "
+            "starting with a letter, a digit or an underscore"
+        )
 
     return value
 

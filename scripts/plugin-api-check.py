@@ -1370,9 +1370,19 @@ def check_apps(module, client, base: str, home: Path) -> None:
     if client.put(f"{data}/count", json={"nothing": 1}).status_code != 400 or client.put(f"{data}/count", content=b"not json").status_code != 400:
         fail("a body without a value is a bad request")
 
-    for key in ("a b", "a%2Fb", "k" * 129, "ключ", "a$b"):
+    for key in ("a b", "a%2Fb", "k" * 129, "ключ", "a$b", ".hidden", "-dash", "..."):
         if client.put(f"{data}/{key}", json={"value": 1}).status_code not in (400, 404):
             fail(f"the key {key!r} should be refused")
+
+    # "." and ".." never arrive as keys over HTTP: a client folds them out of
+    # the URL first, which is the reason they must not be keys at all.
+    for key in (".", "..", "", "a/b"):
+        try:
+            apps.data_put(app_id, "default", key, 1)
+        except apps.AppError:
+            continue
+
+        fail(f"the key {key!r} should be refused by the store itself")
 
     if client.put(f"{data}/big", json={"value": "x" * apps.MAX_DATA_VALUE_BYTES}).status_code != 413:
         fail("a value over 64 KB should be refused with 413")
