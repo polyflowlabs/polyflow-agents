@@ -174,6 +174,25 @@ A rewrite of the same path in the same session updates the row and bumps its
 `version` rather than adding a row — and keeps the bytes it replaced, up to
 `MAX_ARCHIVED_VERSIONS` (10) back, so an earlier draft can still be opened.
 
+## Projects
+
+A project is a name and one ongoing conversation; the app opens onto the
+current one. They are kept here, in `~/.hermes/polyflow_agents_push/projects.json`
+(0600, one list per profile), so every device sees the same ones. Each profile
+always has a project with the id `general`, which keeps its name and cannot be
+deleted. A project only points at a session: no route here creates or deletes
+one.
+
+| Route | Does |
+|---|---|
+| `GET /projects?profile=` | General first, then most recently changed |
+| `POST /projects` | `{name, profile?}`; at most 50 per profile |
+| `PATCH /projects/{id}?profile=` | any of `{name, sessionId}`; a null `sessionId` starts the conversation over |
+| `DELETE /projects/{id}?profile=` | forgets the project, not its session |
+
+`profile` is left out for the default profile, as on every other Hermes route;
+anything that is not a profile name is a 400.
+
 ## Cron delivery
 
 `deliver=polyflow_agents_push` needs a home channel, which is what
