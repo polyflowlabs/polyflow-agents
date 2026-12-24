@@ -23,7 +23,7 @@ import { useTheme } from '../ThemeProvider'
 import { Card } from './Card'
 import { Icon } from './Icon'
 import { IconButton } from './IconButton'
-import { SetupButton } from './SetupChrome'
+import { SetupButton, SetupLink } from './SetupChrome'
 import { Text } from './Text'
 
 /** How long the host field is left alone before the app dials it. */
@@ -290,6 +290,10 @@ export function ConnectForm({
           onReveal={revealField}
           hint={<ProbeLine probe={probe} />}
         />
+
+        {/* Only before an address is typed: after that the form is about that
+            host, and a scanner would be a second way out of it. */}
+        {hostInput ? null : <SetupLink label="Scan a pairing code instead" onPress={() => router.push('/scan' as never)} />}
 
         {askCredentials ? (
           needsPassword ? (
