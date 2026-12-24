@@ -1,0 +1,14 @@
+# Added by `polyflow-host up` when this machine has a graphics card the
+# container can use (/dev/dri). Vulkan covers AMD, Intel and NVIDIA.
+services:
+  model:
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      POLYFLOW_GPU: "1"
+  models:
+    environment:
+      POLYFLOW_GPU: "1"
+    volumes:
+      - /sys/class/drm:/host-drm:ro

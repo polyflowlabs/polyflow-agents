@@ -1,0 +1,20 @@
+# One user, one key, nothing else. The key is the agent's, made at its first
+# start and handed over through a volume this container can only read.
+Port 22
+HostKey /sandbox/ssh/ssh_host_ed25519_key
+AuthorizedKeysFile /auth/authorized_keys
+AllowUsers pn
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+UsePAM no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+# Hermes opens many sessions at once: one per tool call, the screen, the browser.
+MaxSessions 64
+MaxStartups 64:30:128
+# What the image sets for its own processes, for the ones that arrive by SSH.
+SetEnv PLAYWRIGHT_BROWSERS_PATH=/opt/playwright XDG_RUNTIME_DIR=/tmp/hermes-runtime LANG=C.UTF-8
+Subsystem sftp internal-sftp

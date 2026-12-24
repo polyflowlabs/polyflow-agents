@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""The bundle's rules, without starting a container: `python3 host/bundle/test_bundle.py`.
+
+Two things here must not drift: which model a machine is given, and the wiring
+that keeps the store and the token private.
+"""
+
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("fetch", HERE / "models" / "fetch.py")
+fetch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fetch)
+spec = importlib.util.spec_from_file_location("start", HERE / "agent" / "start.py")
+start = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(start)
+
+
+class Choosing(unittest.TestCase):
+    def pick(self, **machine) -> str:
+        return fetch.choose("auto", **{"gpu": False, "vram": 0.0, "ram": 16.0, **machine})
+
+    def test_a_big_card_gets_the_big_model(self) -> None:
+        self.assertEqual(self.pick(gpu=True, vram=16.0), "large")
+
+    def test_a_card_is_never_filled_to_the_brim(self) -> None:
+        self.assertEqual(self.pick(gpu=True, vram=14.2), "medium")
+        self.assertEqual(self.pick(gpu=True, vram=9.5), "small")
+
+    def test_a_card_of_unknown_size_gets_a_modest_model(self) -> None:
+        self.assertEqual(self.pick(gpu=True, vram=0.0), "small")
+
+    def test_the_processor_alone_stops_at_the_small_model(self) -> None:
+        self.assertEqual(self.pick(ram=64.0), "small")
+        self.assertEqual(self.pick(ram=8.0), "tiny")
+
+    def test_a_named_preset_is_taken_as_asked(self) -> None:
+        self.assertEqual(fetch.choose("large", gpu=False, vram=0, ram=4), "large")
+        with self.assertRaises(SystemExit):
+            fetch.choose("huge", gpu=False, vram=0, ram=4)
+
+    def test_every_file_has_a_whole_checksum(self) -> None:
+        for _, _, digest, ctx, _ in fetch.PRESETS.values():
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            self.assertGreaterEqual(ctx, 8192)
+        self.assertRegex(fetch.EMBED[2], r"^[0-9a-f]{64}$")
+
+
+@unittest.skipUnless(shutil.which("docker"), "needs docker to read the compose files")
+class Wiring(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        out = subprocess.run(["docker", "compose", "-f", str(HERE / "compose.yml"), "--profile", "*", "config", "--format", "json"],
+                             capture_output=True, text=True, check=True).stdout
+        cls.conf = json.loads(out)
+        cls.services = cls.conf["services"]
+
+    def networks(self, name: str) -> list:
+        return sorted(self.services[name].get("networks") or {})
+
+    def test_the_private_network_has_no_way_out(self) -> None:
+        self.assertTrue(self.conf["networks"]["private"].get("internal"))
+        self.assertFalse(self.conf["networks"]["egress"].get("internal"))
+
+    def test_the_models_and_the_store_are_on_it_alone(self) -> None:
+        for name in ("model", "embed", "store"):
+            self.assertEqual(self.networks(name), ["private"], name)
+            self.assertFalse(self.services[name].get("ports"), f"{name} publishes no port of its own")
+
+    def test_only_the_sync_holds_the_token(self) -> None:
+        holders = [name for name, service in self.services.items()
+                   if any(v.get("source") == "sync-state" for v in service.get("volumes") or [])]
+        self.assertEqual(holders, ["sync"])
+
+    def test_only_the_store_can_write_keys_or_read_its_own_data(self) -> None:
+        for name, service in self.services.items():
+            for volume in service.get("volumes") or []:
+                if volume.get("source") == "keys" and name != "store":
+                    self.assertTrue(volume.get("read_only"), f"{name} mounts the keys read-only")
+                if volume.get("source") == "store-data":
+                    self.assertEqual(name, "store")
+
+    def test_the_sandbox_is_off_the_private_network_and_holds_no_secret(self) -> None:
+        self.assertEqual(self.networks("sandbox"), ["egress"])
+        mounts = {v.get("source"): bool(v.get("read_only")) for v in self.services["sandbox"].get("volumes") or []}
+        self.assertEqual(mounts, {"sandbox": False, "sandbox-home": False, "sandbox-auth": True})
+        self.assertFalse(self.services["sandbox"].get("ports"))
+
+    def test_only_the_cloud_step_can_write_the_provider_key(self) -> None:
+        holders = {name: bool(v.get("read_only")) for name, service in self.services.items()
+                   for v in service.get("volumes") or [] if v.get("source") == "cloud"}
+        self.assertEqual(holders, {"agent": True, "cloud": False})
+        self.assertEqual(self.services["cloud"].get("network_mode"), "none")
+
+    def test_hermes_downloads_nothing_into_itself(self) -> None:
+        self.assertEqual(self.services["agent"]["environment"].get("HERMES_DISABLE_LAZY_INSTALLS"), "1")
+
+    def test_only_the_login_step_can_write_the_login_and_it_has_no_network(self) -> None:
+        for name, service in self.services.items():
+            for volume in service.get("volumes") or []:
+                if volume.get("source") == "login":
+                    self.assertIn(name, ("agent", "login"))
+                    self.assertEqual(bool(volume.get("read_only")), name == "agent")
+        self.assertEqual(self.services["login"].get("network_mode"), "none")
+        self.assertEqual(self.services["login"].get("profiles"), ["setup"])
+
+    def test_the_door_opens_the_agent_and_keeps_the_rest_to_this_machine(self) -> None:
+        ports = {p["target"]: p.get("host_ip") for p in self.services["door"]["ports"]}
+        self.assertEqual(sorted(ports), [1933, 8080, 9119])
+        self.assertEqual((ports[1933], ports[8080]), ("127.0.0.1", "127.0.0.1"))
+        published = [name for name, service in self.services.items() if service.get("ports")]
+        self.assertEqual(published, ["door"])
+
+
+class Agent(unittest.TestCase):
+    def test_its_configuration_has_no_cloud_and_no_shell(self) -> None:
+        text = start.config_yaml("qwen3-4b")
+        self.assertEqual(re.findall(r"https?://\S+", text), ["http://model:8080/v1", "http://store:1933"])
+        self.assertIn("  default: qwen3-4b\n", text)
+        self.assertIn("  provider: openviking\n", text)
+        tools = text[text.index("platform_toolsets:"):]
+        self.assertEqual(re.findall(r"^  (\w+):$", tools, re.M), ["cli"])
+        self.assertEqual(re.findall(r"^    - (\w+)$", tools, re.M), ["memory", "clarify"])
+        # The store's key goes in the environment file, never in this one.
+        self.assertEqual(re.findall(r"api_key: (\S+)", text), ["none"])
+
+    def test_the_private_agent_has_no_shell_and_would_use_the_sandbox(self) -> None:
+        text = start.config_yaml("qwen3-4b")
+        self.assertIn("  backend: ssh\n  ssh_host: sandbox\n", text)
+        self.assertIn("allow_lazy_installs: false", text)
+
+    def cloud(self, url: str = "") -> str:
+        return start.cloud_yaml("some/model", url, Path("/opt/data/sandbox/id_ed25519"))
+
+    def test_the_cloud_agent_runs_its_tools_in_the_sandbox(self) -> None:
+        text = self.cloud()
+        self.assertIn("  backend: ssh\n  ssh_host: sandbox\n", text)
+        tools = re.findall(r"^    - (\w+)$", text[text.index("platform_toolsets:"):], re.M)
+        self.assertEqual(tools, start.CLOUD_TOOLSETS)
+        # These run inside Hermes's own container, beside the store's key.
+        # "browser" runs the model's Python inside Hermes's own container, beside
+        # the store's key; the others have not been shown to stay out of it.
+        for local in ("browser", "vision", "delegation", "cronjob"):
+            self.assertNotIn(local, tools)
+        self.assertIn("computer_use", tools)
+        self.assertIn("bot_desktop:\n  placement: terminal\n", text)
+
+    def test_the_cloud_agent_knows_nothing_of_the_store(self) -> None:
+        for text in (self.cloud(), self.cloud("https://llm.example.com/v1")):
+            self.assertNotIn("store", text.replace("the store", ""))
+            self.assertNotIn("openviking", text)
+            self.assertNotIn("memory:", text)
+
+    def test_a_provider_key_is_named_never_written_in_the_configuration(self) -> None:
+        self.assertNotIn("api_key", self.cloud())
+        self.assertIn("  api_key: ${POLYFLOW_CLOUD_KEY}\n", self.cloud("https://llm.example.com/v1"))
+
+    def test_it_will_not_start_without_a_login(self) -> None:
+        self.assertFalse(start.LOGIN.exists())
+        with self.assertRaises(SystemExit):
+            start.prepare()
+
+
+class Wrapper(unittest.TestCase):
+    def test_the_profile_it_writes_has_no_cloud_and_no_shell(self) -> None:
+        text = (HERE / "polyflow-host").read_text()
+        yaml = text[text.index("<<YAML"):text.index("\nYAML\n")]
+        self.assertIn("base_url: http://127.0.0.1:", yaml)
+        self.assertEqual(re.findall(r"^\s+- (\w+)$", yaml, re.M), ["memory", "clarify"])
+        self.assertNotIn("terminal", yaml)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

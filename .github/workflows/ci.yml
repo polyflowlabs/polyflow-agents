@@ -60,3 +60,7 @@ jobs:
       # Standard library only, by design: it runs as a Linux user of its own.
       - name: Knowledge sync (read-only Google access, rendering, runs)
         run: python3 -W error host/knowledge_sync/test_sync.py
+
+      # Reads the compose files with docker, which the runner has. Starts nothing.
+      - name: Host bundle (model choice, privacy wiring)
+        run: python3 -W error host/bundle/test_bundle.py
