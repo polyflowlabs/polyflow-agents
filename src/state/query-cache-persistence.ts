@@ -126,7 +126,7 @@ export function startPersistingQueryCache(client: QueryClient, appVersion: strin
 
       const payload: PersistedCache = { buster, savedAt: Date.now(), state }
 
-      cacheFile().write(JSON.stringify(payload))
+      cacheFile().writeSync(JSON.stringify(payload))
     } catch {
       // A full disk must cost the next cold start a spinner, never the session
       // that is running now.

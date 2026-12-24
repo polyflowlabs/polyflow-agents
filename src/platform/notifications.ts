@@ -85,7 +85,9 @@ export function ensureNotificationHandler(): void {
         const show = shouldPresentNotification({
           sessionId: typeof data?.sessionId === 'string' ? data.sessionId : undefined,
           visibleSessionId,
-          appState: AppState.currentState
+          // Not known before the first state event; `unknown` is not `active`,
+          // so the notification is shown, which is the safe side.
+          appState: AppState.currentState ?? 'unknown'
         })
 
         return {
@@ -122,6 +124,9 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   if (permissionGranted && Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('approvals', {
       name: 'Approvals',
+      // The enum is there at run time and in the types; the lint rule cannot
+      // follow the package's `export *` to see it.
+      // eslint-disable-next-line import/namespace
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 250, 250]
     })

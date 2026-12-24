@@ -305,5 +305,81 @@ class WatchDoor(unittest.TestCase):
             self.assertNotIn(theirs, sent)
 
 
+class Pairing(unittest.TestCase):
+    """A phone's code works once, for a while, and its token only while it stays paired."""
+
+    def setUp(self) -> None:
+        import os
+        import sys
+        import tempfile
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.old_home = os.environ.get("HERMES_HOME")
+        os.environ["HERMES_HOME"] = self.folder.name
+        self.addCleanup(lambda: os.environ.pop("HERMES_HOME") if self.old_home is None else os.environ.__setitem__("HERMES_HOME", self.old_home))
+        sys.path.insert(0, str(HERE.parent))
+        self.addCleanup(lambda: sys.path.remove(str(HERE.parent)))
+        from polyflow_agents_push import pairing
+        self.pairing = pairing
+        spec = importlib.util.spec_from_file_location("watch_door", HERE / "agent" / "watch_door.py")
+        self.door = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.door)
+        self.door.PLUGINS = str(HERE.parent)
+
+    def test_a_code_becomes_a_token_once(self) -> None:
+        code = self.pairing.new_code("Drew's phone")
+        phone = self.pairing.redeem(code, "ignored: the host named it")
+        self.assertEqual(self.pairing.verify(phone["token"]), phone["id"])
+        self.assertIsNone(self.pairing.redeem(code))
+        self.assertEqual([(p["id"], p["label"]) for p in self.pairing.phones()], [(phone["id"], "Drew's phone")])
+
+    def test_wrong_old_and_empty_codes_are_refused(self) -> None:
+        code = self.pairing.new_code(now=1000)
+        for bad in ("", "nope", code + "x", None, 5):
+            self.assertIsNone(self.pairing.redeem(bad, now=1001))
+        self.assertIsNone(self.pairing.redeem(code, now=1000 + self.pairing.CODE_SECONDS + 1))
+        self.assertEqual(self.pairing.phones(), [])
+
+    def test_a_forgotten_phone_is_turned_away_and_others_are_not(self) -> None:
+        first = self.pairing.redeem(self.pairing.new_code(), "one")
+        second = self.pairing.redeem(self.pairing.new_code(), "two")
+        self.assertTrue(self.pairing.forget(first["id"]))
+        self.assertIsNone(self.pairing.verify(first["token"]))
+        self.assertEqual(self.pairing.verify(second["token"]), second["id"])
+        self.assertFalse(self.pairing.forget(first["id"]))
+        for bad in ("", "x", None):
+            self.assertIsNone(self.pairing.verify(bad))
+
+    def test_nothing_kept_could_sign_in(self) -> None:
+        code = self.pairing.new_code()
+        phone = self.pairing.redeem(code)
+        waiting = self.pairing.new_code()
+        kept = self.pairing.path().read_text()
+        for secret in (code, phone["token"], waiting):
+            self.assertNotIn(secret, kept)
+        self.assertEqual(self.pairing.path().stat().st_mode & 0o777, 0o600)
+
+    def test_waiting_codes_are_few(self) -> None:
+        codes = [self.pairing.new_code(now=1000 + n) for n in range(self.pairing.MAX_CODES + 3)]
+        self.assertIsNone(self.pairing.redeem(codes[0], now=2000 - 900))
+        self.assertIsNotNone(self.pairing.redeem(codes[-1], now=1100))
+
+    def test_the_door_trades_a_code_and_nothing_else_is_a_pairing_request(self) -> None:
+        def head(line: str, length: str = "20") -> bytes:
+            return f"{line}\r\nHost: h\r\nContent-Length: {length}".encode()
+        self.assertEqual(self.door.pairing_length(head("POST /pair HTTP/1.1")), 20)
+        for other in (head("GET /pair HTTP/1.1"), head("POST /pair/x HTTP/1.1"), head("POST /api/sessions HTTP/1.1"),
+                      head("POST /pair HTTP/1.1", "0"), head("POST /pair HTTP/1.1", "99999"), head("POST /pair HTTP/1.1", "abc"), b""):
+            self.assertIsNone(self.door.pairing_length(other), other)
+        code = self.pairing.new_code()
+        good = self.door.pair(json.dumps({"code": code, "name": "phone"}).encode())
+        self.assertTrue(good.startswith(b"HTTP/1.1 200 OK"))
+        token = json.loads(good.split(b"\r\n\r\n", 1)[1])["token"]
+        self.assertIsNotNone(self.pairing.verify(token))
+        self.assertTrue(self.door.pair(json.dumps({"code": code}).encode()).startswith(b"HTTP/1.1 403"))
+        for bad in (b"", b"[]", b"{}", b'"x"', b"\xff"):
+            self.assertTrue(self.door.pair(bad).startswith(b"HTTP/1.1 400"), bad)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

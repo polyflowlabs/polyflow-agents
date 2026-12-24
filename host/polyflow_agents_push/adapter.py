@@ -471,6 +471,18 @@ def register(ctx: Any) -> None:
     """
     registered = []
 
+    # A paired phone signs in with its own token (pairing.py). Older Hermes has
+    # no place to register that, and then phones sign in with the password.
+    try:
+        from . import pairing
+
+        ctx.register_dashboard_auth_provider(pairing.provider())
+        registered.append("phone sign-in")
+    except (ImportError, AttributeError):
+        logger.debug("[polyflow_agents_push] this Hermes takes no sign-in providers from plugins")
+    except Exception:
+        logger.warning("[polyflow_agents_push] phone sign-in registration FAILED", exc_info=True)
+
     for hook_name, callback in (
         ("pre_approval_request", _safe(_on_approval_request)),
         ("post_approval_response", _safe(_on_approval_response)),
