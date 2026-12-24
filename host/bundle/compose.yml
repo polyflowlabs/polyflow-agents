@@ -19,9 +19,15 @@
 # alone mounts.
 name: polyflow-host
 
+# The images built here are also published (.github/workflows/host-images.yml),
+# and `polyflow-host up` downloads them. POLYFLOW_VERSION picks a published
+# version; POLYFLOW_IMAGES another registry. `polyflow-host up --build` builds
+# them from this folder instead.
+
 services:
   # Downloads the model files once, checks them, and says which to load.
   models:
+    image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-models:${POLYFLOW_VERSION:-latest}
     build: ./models
     environment:
       POLYFLOW_MODEL: ${POLYFLOW_MODEL:-auto}
@@ -67,6 +73,7 @@ services:
       start_period: 20s
 
   store:
+    image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-store:${POLYFLOW_VERSION:-latest}
     build: ./store
     depends_on:
       model: { condition: service_healthy }
@@ -86,6 +93,7 @@ services:
       start_period: 30s
 
   sync:
+    image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-sync:${POLYFLOW_VERSION:-latest}
     build:
       context: ..
       dockerfile: bundle/sync/Dockerfile
@@ -103,7 +111,7 @@ services:
   # Hermes, with both agents. The phone and the watch reach it through the
   # door, behind the login.
   agent:
-    image: polyflow-host-agent
+    image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-agent:${POLYFLOW_VERSION:-latest}
     build:
       context: ..
       dockerfile: bundle/agent/Dockerfile
@@ -134,7 +142,7 @@ services:
   # Makes the login, once, and is the only thing that can write it. Run by
   # `polyflow-host up`; it has no network at all.
   login:
-    image: polyflow-host-agent
+    image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-agent:${POLYFLOW_VERSION:-latest}
     pull_policy: never
     profiles: [setup]
     command: ["login-init"]
@@ -146,7 +154,7 @@ services:
   # Keeps or forgets the cloud provider's key, and is the only thing that can
   # write it. Run by `polyflow-host connect-cloud`; no network at all.
   cloud:
-    image: polyflow-host-agent
+    image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-agent:${POLYFLOW_VERSION:-latest}
     pull_policy: never
     profiles: [setup]
     command: ["cloud-off"]
@@ -158,6 +166,7 @@ services:
   # Where the cloud agent's shell, files, browser and desktop run. Not on the
   # private network, and nothing secret is mounted in it.
   sandbox:
+    image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-sandbox:${POLYFLOW_VERSION:-latest}
     build:
       context: ./sandbox
       args:

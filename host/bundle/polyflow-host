@@ -10,14 +10,17 @@ if [ -e /dev/dri ] && [ "${POLYFLOW_GPU:-auto}" != "off" ]; then
     export POLYFLOW_GPU_LAYERS="${POLYFLOW_GPU_LAYERS:-99}"
 fi
 dc() { docker compose "${files[@]}" "$@"; }
+# The images this folder builds; the rest are other projects' own.
+ours=(models store sync agent sandbox)
 
 usage() {
     cat <<'TEXT'
 polyflow-host <command>
 
-  up [--model auto|tiny|small|medium|large]
+  up [--model auto|tiny|small|medium|large] [--build]
                     start everything; the first time, this downloads the models
                     and shows the password for the phone and the watch, once
+                    --build builds the images here, not downloading them
   new-password      replace that password and show the new one, once
   connect-cloud --model <name> [--url <address>]
                     add the cloud agent. Asks for the provider's key without
@@ -65,11 +68,24 @@ cmd="${1:-}"; [ "$#" -gt 0 ] && shift
 case "$cmd" in
 up)
     need_docker
-    if [ "${1:-}" = "--model" ]; then export POLYFLOW_MODEL="${2:?which model?}"; fi
-    dc build --quiet agent
+    build=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+        --model) export POLYFLOW_MODEL="${2:?which model?}"; shift 2 ;;
+        --build) build=1; shift ;;
+        *) echo "up takes --model <name> and --build, not $1" >&2; exit 1 ;;
+        esac
+    done
+    # The published images, unless asked to build or there are none for this machine.
+    if [ -n "$build" ]; then
+        dc build "${ours[@]}"
+    elif ! dc pull --quiet "${ours[@]}"; then
+        echo "Could not download the images; building them here, which takes a while."
+        dc build "${ours[@]}"
+    fi
     # Prints a password only the first time; nothing keeps it but you.
     password="$(dc run --rm -T login login-init)"
-    dc up --detach --build --wait
+    dc up --detach --wait
     echo
     "$0" status
     [ -z "$password" ] || show_login "$password"
