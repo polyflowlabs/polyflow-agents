@@ -1,3 +1,4 @@
+import { router } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 
@@ -7,6 +8,7 @@ import type { AgentIdentity, AuthMode, Server } from '@/domain'
 import { type AgentCredential, saveAgentCredential } from '@/platform/secure-store'
 import { useAgents } from '@/state/agents'
 import { KeyboardInset } from '../keyboard'
+import { parsePairingLink } from '../pairing'
 import { parseHost } from '../setup'
 import { useTheme } from '../ThemeProvider'
 import { Card } from './Card'
@@ -70,6 +72,17 @@ export function ConnectForm({
   }, [])
 
   const [hostInput, setHostInput] = useState('')
+
+  // A pairing link pasted where an address goes is not an address: it is the
+  // whole of connecting, and has a screen of its own (`app/pair.tsx`).
+  useEffect(() => {
+    const pairing = parsePairingLink(hostInput)
+
+    if (!pairing) return
+
+    setHostInput('')
+    router.replace({ pathname: '/pair', params: { h: pairing.host, p: pairing.door.slice(pairing.door.lastIndexOf(':') + 1), c: pairing.code } } as never)
+  }, [hostInput])
   const parsed = parseHost(hostInput)
   const host = parsed.host
 

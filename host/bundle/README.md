@@ -27,8 +27,13 @@ and Arm processors. `POLYFLOW_VERSION` picks a published version other than
 the latest. `./polyflow-host up --build` builds them from this folder instead,
 which is also what happens when they cannot be downloaded.
 
-It ends by showing a username and a password, **once**. Add a server in the
-phone app with this machine's address, port 9119, and those two.
+It ends by showing a QR code. Scan it with the phone's camera and the app
+connects: nothing to type. `./polyflow-host pair-phone` shows a new code for
+another phone, or later; a code works once, for ten minutes.
+
+It also shows a username and a password, **once**, for connecting by hand: add
+a server in the phone app with this machine's address, port 9119, and those
+two.
 
 ## What it starts
 
@@ -151,6 +156,16 @@ Both agents' configuration is written again at every start.
   plain HTTP. On a network you do not trust, bind it to an address that is
   private already, such as a Tailscale one: `POLYFLOW_AGENT_BIND=100.x.y.z`.
   `POLYFLOW_AGENT_PORT` moves the port.
+- **Phones.** A phone that scanned a code signs in with a token of its own,
+  not the password. The code in the QR is traded for it once, at the side door
+  (port 9121, `POST /pair`); the plugin keeps only hashes
+  ([`pairing.py`](../polyflow_agents_push/pairing.py)) and tells Hermes's
+  sign-in gate which tokens are good. `./polyflow-host phones` lists them and
+  `unpair-phone <id>` signs one out, leaving the others and the password
+  alone. The link in the code names the address the phone should use: the one
+  the agent is bound to, else this machine's address on its network;
+  `POLYFLOW_ADDRESS` in `.env` names another. If the camera will not open the
+  link, copy it into the app's address field.
 - **A watch.** `./polyflow-host pair-watch my-watch` shows the address, name
   and token to set on it. Watches come in on port 9121 (`POLYFLOW_WATCH_PORT`),
   not 9119: Hermes opens a plugin's socket only to someone signed in, and a
