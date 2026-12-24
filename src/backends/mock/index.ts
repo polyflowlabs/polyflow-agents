@@ -31,10 +31,6 @@ import {
   type ScheduledJobRun,
   type ScheduledJobUpdate,
   type EventRecord,
-  type KanbanBoard,
-  type KanbanCardCreate,
-  type KanbanCardSummary,
-  type KanbanCardUpdate,
   type McpServerStatus,
   type ModelOption,
   type ModelSwitch,
@@ -56,7 +52,7 @@ import { DEMO_IMAGE_PNG_BASE64 } from './demo-image'
 export const MOCK_CAPABILITIES: Capabilities = {
   sessions: { search: true, rename: true, pin: true },
   settings: { schemaDriven: true, model: true, providers: false, sessionModel: true },
-  extras: { cron: true, skills: true, mcp: true, boards: true },
+  extras: { cron: true, skills: true, mcp: true },
   approvals: { requests: true, policy: true },
   logs: { events: true },
   // Push-to-talk is exercisable against the mock; speech synthesis is not, and
@@ -116,20 +112,18 @@ function seedSessions(now: number): MockSession[] {
       reply: 'The MCP server is refusing connections. Its container exited 12 minutes ago.'
     },
     {
-      id: 'ses-board',
-      title: 'Kanban board screen',
-      preview: 'Lanes are in; a mentioned ticket now unfurls in the transcript',
+      id: 'ses-scheduled',
+      title: 'Scheduled screen',
+      preview: 'The job list is in; a job the agent makes now shows under its message',
       updatedAt: now - 12 * MINUTE,
       pinned: false,
       unread: false,
       model: 'sonnet-4.5',
       messageCount: 6,
       blockedOn: null,
-      // Wiki-links, because that is what an agent working an Obsidian board
-      // writes — and what the transcript now resolves into cards.
       reply:
-        'Lanes are in on [[kanban-board]] — swipe between columns, tap a card for the ticket. ' +
-        'That leaves [[push-notifications]] as the last thing that shipped.'
+        'The job list is in — tap a job for its runs, or pause it from the sheet. ' +
+        'That leaves push notifications as the last thing that shipped.'
     }
   ]
 
@@ -201,12 +195,6 @@ export class MockBackend implements AgentBackend {
   private readonly eventSinks = new Set<(record: EventRecord) => void>()
   private readonly cancelled = new Set<SessionId>()
   private sessions: MockSession[]
-  /**
-   * The board the demo agent renders. A field, not a per-call literal, because
-   * the write methods mutate it — create/edit/move/archive must be
-   * exercisable on the demo agent, not just readable.
-   */
-  private board: KanbanBoard
   /** Seeded on first use, so the constructor stays as it was. */
   private artifacts: Artifact[] | null = null
   /** What each artifact was titled before anyone renamed it — what a cleared name goes back to. */
@@ -224,7 +212,6 @@ export class MockBackend implements AgentBackend {
   /** Set false to skip the approval beat — used by the empty-agent fixture. */
   constructor(private readonly options: { withApproval?: boolean; seed?: boolean } = {}) {
     this.sessions = options.seed === false ? [] : seedSessions(Date.now())
-    this.board = this.seedBoard()
   }
 
   get connectionState(): Observable<ConnectionState> {
@@ -423,132 +410,6 @@ export class MockBackend implements AgentBackend {
       { name: 'filesystem', enabled: true, transport: 'stdio', toolCount: 4, tools: ['read', 'write'] },
       { name: 'github', enabled: false, transport: 'http', toolCount: 0, tools: null }
     ]
-  }
-
-  async listKanbanBoard(): Promise<KanbanBoard> {
-    return this.board
-  }
-
-  private seedBoard(): KanbanBoard {
-    return {
-      title: 'Agent Handheld',
-      source: 'hermes kanban board: polyflow-agents',
-      updatedAt: Date.now(),
-      columns: [
-        {
-          id: 'backlog',
-          title: 'Backlog',
-          cards: [
-            { id: 'settings-screen', title: 'Settings screen polish', description: 'Tighten grouped rows and empty states', status: 'backlog', statusLabel: 'Backlog', checked: false, risk: 'low', priority: 5 }
-          ]
-        },
-        {
-          id: 'in_progress',
-          title: 'In Progress',
-          cards: [
-            {
-              id: 'kanban-board',
-              title: 'Expose kanban board screen',
-              description: 'Boards link, status columns, dense cards, and closeable detail modal',
-              status: 'in_progress',
-              statusLabel: 'In Progress',
-              checked: false,
-              branch: 'feat/expose-kanban-board-screen',
-              pr: '#38',
-              risk: 'medium',
-              // A real ticket body is markdown on disk, and the detail modal
-              // renders it as markdown — so the mock carries markdown, or the
-              // demo agent exercises a path the real one never takes.
-              body: [
-                '# Expose kanban board screen',
-                '',
-                'Read the native Hermes kanban board over the push plugin and render it as lanes.',
-                '',
-                '## Checklist',
-                '',
-                '- [x] Plugin route + parser',
-                '- [x] Horizontal columns',
-                '- [ ] Drag between columns',
-                '',
-                '`GET /api/plugins/polyflow_agents_push/kanban`'
-              ].join('\n')
-            }
-          ]
-        },
-        { id: 'testing', title: 'Testing / QA', cards: [] },
-        { id: 'blocked', title: 'Blocked', cards: [{ id: 'eas-build-slot', title: 'EAS build slot', description: 'Waiting on a free production build slot for the iOS preview', status: 'blocked', statusLabel: 'Blocked', checked: false }] },
-        { id: 'done', title: 'Done', cards: [{ id: 'push-notifications', title: 'Push notifications', description: 'Registered device endpoint and local notification routing', status: 'done', statusLabel: 'Done', checked: true }] }
-      ]
-    }
-  }
-
-  private findMockCard(id: string): { card: KanbanCardSummary; columnId: string } | null {
-    for (const column of this.board.columns) {
-      const card = column.cards.find(candidate => candidate.id === id)
-      if (card) return { card, columnId: column.id }
-    }
-    return null
-  }
-
-  async updateKanbanCard(id: string, update: KanbanCardUpdate): Promise<void> {
-    await tick(120)
-    const located = this.findMockCard(id)
-    if (!located) throw new Error(`No kanban card "${id}"`)
-    const { card, columnId } = located
-
-    if (update.title !== undefined) card.title = update.title
-    if (update.body !== undefined) {
-      card.body = update.body
-      card.description = update.body
-        .split('\n')
-        .find(line => line.trim() && !line.trim().startsWith('#'))
-        ?.trim() ?? card.description
-    }
-
-    const move = update.move
-    if (!move) return
-
-    if (move.kind === 'archive') {
-      const column = this.board.columns.find(candidate => candidate.id === columnId)
-      if (column) column.cards = column.cards.filter(candidate => candidate.id !== id)
-      this.board.updatedAt = Date.now()
-      return
-    }
-
-    // Mirror the host's rule: the dispatcher owns In Progress, so a card can
-    // land there but never be moved there.
-    if (move.status === 'in_progress') throw new Error('Cannot move a card to In Progress from the phone — the host assigns workers to cards')
-    if (columnId === move.status) return
-
-    const from = this.board.columns.find(candidate => candidate.id === columnId)
-    const to = this.board.columns.find(candidate => candidate.id === move.status)
-    if (!from || !to) throw new Error(`Unknown column ${move.status}`)
-
-    from.cards = from.cards.filter(candidate => candidate.id !== id)
-    card.status = move.status
-    card.statusLabel = to.title
-    card.checked = move.status === 'done'
-    to.cards = [...to.cards, card]
-    this.board.updatedAt = Date.now()
-  }
-
-  async createKanbanCard(card: KanbanCardCreate): Promise<void> {
-    await tick(120)
-    const column = this.board.columns.find(candidate => candidate.id === 'backlog')
-    if (!column) throw new Error('No Backlog column on the mock board')
-    column.cards = [
-      ...column.cards,
-      {
-        id: `mock-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
-        title: card.title,
-        description: card.body?.split('\n').find(line => line.trim())?.trim() ?? card.title,
-        status: 'backlog',
-        statusLabel: column.title,
-        checked: false,
-        body: card.body
-      }
-    ]
-    this.board.updatedAt = Date.now()
   }
 
   async listSkills(): Promise<SkillSummary[]> {
@@ -1287,7 +1148,7 @@ function seedArtifacts(now: number, store: Map<string, Uint8Array>): Artifact[] 
       kind: 'image',
       mimeType: 'image/png',
       size: 0,
-      sessionId: 'ses-board',
+      sessionId: 'ses-scheduled',
       origin: 'upload',
       tool: null,
       sourcePath: null,

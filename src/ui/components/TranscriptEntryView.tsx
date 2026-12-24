@@ -12,7 +12,6 @@ import { Markdown } from '../markdown/Markdown'
 import { useGradient, useTheme } from '../ThemeProvider'
 import { Icon } from './Icon'
 import { ImageViewer } from './ImageViewer'
-import { KanbanUnfurls } from './KanbanMentions'
 import { Text } from './Text'
 import { ToolRow } from './ToolRow'
 import { WorkRow } from './WorkRow'
@@ -281,10 +280,6 @@ function AgentText({ text, role }: { text: string; role: 'agent' | 'system' }) {
   return (
     <View style={styles.agentContent}>
       <Markdown source={text} />
-
-      {/* Under the message rather than inside it: the sentence keeps its shape,
-          and a card the agent named twice still only appears once. */}
-      <KanbanUnfurls text={text} />
 
       <View style={styles.buttonBar}>
         <Pressable

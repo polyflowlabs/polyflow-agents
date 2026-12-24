@@ -13,9 +13,8 @@ import {
 } from '@/state/scheduled'
 
 import { agoTime, untilTime } from '../format'
-import { kanbanErrorText as hostErrorText } from '../kanban'
 import { Markdown } from '../markdown/Markdown'
-import { deliverLabel, outcomeLabel, outcomeTone } from '../scheduled'
+import { deliverLabel, hostErrorText, outcomeLabel, outcomeTone } from '../scheduled'
 import { useTheme } from '../ThemeProvider'
 import { Icon } from './Icon'
 import { Sheet } from './Sheet'

@@ -269,7 +269,7 @@ than rendering blank rows.
 interface Capabilities {
   sessions: { search: boolean; rename: boolean; pin: boolean }
   settings: { schemaDriven: boolean; model: boolean; providers: boolean }
-  extras:   { cron: boolean; skills: boolean; mcp: boolean; boards: boolean }
+  extras:   { cron: boolean; skills: boolean; mcp: boolean }
   approvals:{ requests: boolean; policy: boolean }
   logs:     { events: boolean }
   media:    { images: boolean; audioIn: boolean; audioOut: boolean }
@@ -909,7 +909,7 @@ and dismissed by the scrim or the Android back button.
 
 It carries the two things reached for constantly — **New session**, which is
 home, and the eight most recent sessions — plus rows for **Sessions**,
-**Artifacts**, **Boards** and **Scheduled** (each present only when the agent
+**Artifacts** and **Scheduled** (each present only when the agent
 reports the capability behind it), and **Settings**. It
 deliberately does not try to be the sessions list: recency grouping, the blocked
 strip and search all stay on the Sessions screen (§7.1, §7.7), one row away. A
@@ -960,10 +960,10 @@ because "cron" names the mechanism and the row is about the job.
 **What a row carries.** State (paused, running, last run OK, failed, delivery
 failed, not yet run), schedule and next run, a one-line description — the
 prompt's first paragraph, or `Runs <script>` for a no-agent script job — and
-where the output goes. The state tones come off the same info / warning /
-success / error ramp a board card reads (`src/ui/scheduled.ts`).
+where the output goes. The state tones come off the info / warning /
+success / error status ramp (`src/ui/scheduled.ts`).
 
-**The sheet.** Same shape as a board card's: the facts in a grid, the full prompt
+**The sheet.** The facts in a grid, the full prompt
 rendered as markdown, and a **Runs** list. A run is an ordinary session whose id
 starts with the job id (`/api/cron/jobs/{id}/runs` answers in the sessions
 list's row shape), so tapping one opens the transcript in chat. Script jobs

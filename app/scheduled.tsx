@@ -22,7 +22,7 @@ import { ScheduledJobForm, type ScheduledJobFormValues } from '@/ui/components/S
 import { ScheduledJobTile } from '@/ui/components/ScheduledJobTile'
 import { ScreenHeader, useHeaderInset } from '@/ui/components/ScreenHeader'
 import { Text } from '@/ui/components/Text'
-import { kanbanErrorText as hostErrorText } from '@/ui/kanban'
+import { hostErrorText } from '@/ui/scheduled'
 import { useTheme } from '@/ui/ThemeProvider'
 
 /** One empty list, so the form's props hold still while the targets load. */

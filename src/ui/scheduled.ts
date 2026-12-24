@@ -1,13 +1,18 @@
 import type { ScheduledJob, TranscriptEntry } from '@/domain'
 
-import type { StatusTone } from './kanban'
 import type { Theme } from './theme'
 
+export interface StatusTone {
+  text: string
+  bg: string
+  border: string
+}
+
 /**
- * A job's tone comes from how its last run went, off the same info / warning /
- * success / error ramp a board card reads — a schedule is a state the job is
- * in, not the agent's identity. Paused outranks everything: a job that will
- * not fire is quiet whatever its history says.
+ * A job's tone comes from how its last run went, off the info / warning /
+ * success / error status ramp rather than the agent accent — a schedule is a
+ * state the job is in, not the agent's identity. Paused outranks everything:
+ * a job that will not fire is quiet whatever its history says.
  */
 export function outcomeTone(theme: Theme, job: Pick<ScheduledJob, 'enabled' | 'outcome'>): StatusTone {
   if (!job.enabled) return { text: theme.color.gray600, bg: theme.color.bgSubtle, border: theme.color.border }
@@ -225,4 +230,23 @@ export function jobFromRef(ref: ScheduledJobRef): ScheduledJob {
     failureStreak: 0,
     contextFrom: []
   }
+}
+
+/**
+ * The host writes 409/400 details as user-readable sentences. The REST layer
+ * wraps the FastAPI ``{"detail": "…"}`` body in its own
+ * ``Hermes API <status> on <url>: <body>`` message, so parse it off and show
+ * the host's text verbatim instead of the wrapper — every scheduled write
+ * surface must read host errors the same way.
+ */
+export function hostErrorText(e: unknown): string {
+  if (e && typeof e === 'object' && 'body' in e) {
+    try {
+      const detail = (JSON.parse(String((e as { body: string }).body)) as { detail?: unknown }).detail
+      if (typeof detail === 'string' && detail) return detail
+    } catch {
+      // Not a JSON body — fall through to the raw message.
+    }
+  }
+  return e instanceof Error ? e.message : String(e)
 }

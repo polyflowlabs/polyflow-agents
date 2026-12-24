@@ -25,7 +25,6 @@ import { ScreenHeader, useHeaderInset } from '@/ui/components/ScreenHeader'
 import { ScrollToBottomButton } from '@/ui/components/ScrollToBottomButton'
 import { StreamingTail } from '@/ui/components/StreamingTail'
 import { Text } from '@/ui/components/Text'
-import { KanbanMentionProvider } from '@/ui/components/KanbanMentions'
 import { ScheduledJobCards, ScheduledJobProvider } from '@/ui/components/ScheduledJobCards'
 import { TranscriptEntryView } from '@/ui/components/TranscriptEntryView'
 import { WorkSection } from '@/ui/components/WorkSection'
@@ -394,7 +393,6 @@ function ChatScreen() {
   )
 
   return (
-    <KanbanMentionProvider>
     <ScheduledJobProvider>
       <View style={[styles.screen, { backgroundColor: theme.color.bg }]}>
         <ScreenHeader
@@ -606,7 +604,6 @@ function ChatScreen() {
         </KeyboardInset>
       </View>
     </ScheduledJobProvider>
-    </KanbanMentionProvider>
   )
 }
 

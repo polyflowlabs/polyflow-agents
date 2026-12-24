@@ -32,7 +32,6 @@ import type {
   SkillInfo,
   StatusResponse
 } from '@hermes/types'
-import type { KanbanBoard, KanbanCardCreate, KanbanCardUpdate } from '@/domain'
 
 export interface HermesRestConfig {
   /** `host:port`, no scheme. */
@@ -115,7 +114,6 @@ const DEFAULT_TIMEOUT_MS = 30_000
  * which is exactly the drift that plugin's README warns about.
  */
 const PUSH_ROUTE = '/api/plugins/polyflow_agents_push/devices'
-const KANBAN_ROUTE = '/api/plugins/polyflow_agents_push/kanban'
 const ARTIFACTS_ROUTE = '/api/plugins/polyflow_agents_push/artifacts'
 
 /** How long the bytes of one artifact may take to arrive. Same ceiling as an upload. */
@@ -395,32 +393,6 @@ export class HermesRest {
   /** Always includes `local`; the rest are the configured messaging platforms. */
   cronDeliveryTargets(): Promise<{ targets: CronDeliveryTarget[] }> {
     return this.request<{ targets: CronDeliveryTarget[] }>('/api/cron/delivery-targets')
-  }
-
-  kanbanBoard(): Promise<KanbanBoard> {
-    return this.request<KanbanBoard>(KANBAN_ROUTE, { timeoutMs: 15_000 })
-  }
-
-  /**
-   * Edit title/body and/or move a card between columns (or archive it). The
-   * host performs the move through the native board's own transition
-   * functions, so a refused transition arrives as a 409 whose detail is
-   * user-readable — surface it, don't normalize it away.
-   */
-  kanbanCardUpdate(id: string, update: KanbanCardUpdate): Promise<void> {
-    return this.request<void>(`${KANBAN_ROUTE}/cards/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: update,
-      timeoutMs: 15_000
-    })
-  }
-
-  kanbanCardCreate(card: KanbanCardCreate): Promise<void> {
-    return this.request<void>(`${KANBAN_ROUTE}/cards`, {
-      method: 'POST',
-      body: card,
-      timeoutMs: 15_000
-    })
   }
 
   cronPause(id: string): Promise<void> {

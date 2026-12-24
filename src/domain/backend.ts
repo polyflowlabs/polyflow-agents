@@ -26,9 +26,6 @@ import type {
   ScheduledJobRun,
   ScheduledJobUpdate,
   EventRecord,
-  KanbanBoard,
-  KanbanCardCreate,
-  KanbanCardUpdate,
   McpServerStatus,
   ModelOption,
   ModelSwitch,
@@ -177,12 +174,6 @@ export interface AgentBackend {
   listEvents(limit?: number): Promise<EventRecord[]>
   /** Requires `capabilities.extras.mcp`. */
   listMcpServers(): Promise<McpServerStatus[]>
-  /** Requires `capabilities.extras.boards`. */
-  listKanbanBoard(): Promise<KanbanBoard>
-  /** Requires `capabilities.extras.boards`. Edit title/body and/or move a card. */
-  updateKanbanCard(id: string, update: KanbanCardUpdate): Promise<void>
-  /** Requires `capabilities.extras.boards`. Create a card on the active board. */
-  createKanbanCard(card: KanbanCardCreate): Promise<void>
   /** Requires `capabilities.extras.skills`. */
   listSkills(): Promise<SkillSummary[]>
   /** Requires `capabilities.settings.model`. */

@@ -42,9 +42,6 @@ import {
   type ScheduledJobRun,
   type ScheduledJobUpdate,
   type EventRecord,
-  type KanbanBoard,
-  type KanbanCardCreate,
-  type KanbanCardUpdate,
   type McpServerStatus,
   type ModelOption,
   type ModelSwitch,
@@ -183,7 +180,7 @@ const LOGIN_REUSE_MS = 300_000
 export const HERMES_CAPABILITIES: Capabilities = {
   sessions: { search: true, rename: true, pin: true },
   settings: { schemaDriven: true, model: true, providers: true, sessionModel: true },
-  extras: { cron: true, skills: true, mcp: true, boards: true },
+  extras: { cron: true, skills: true, mcp: true },
   approvals: { requests: true, policy: true },
   logs: { events: true },
   // Audio is request/response REST, not a duplex channel — push-to-talk only (§2.6, §7.9).
@@ -937,18 +934,6 @@ export class HermesBackend implements AgentBackend {
       toolCount: server.tools?.length ?? 0,
       tools: server.tools
     }))
-  }
-
-  async listKanbanBoard(): Promise<KanbanBoard> {
-    return this.rest.kanbanBoard()
-  }
-
-  async updateKanbanCard(id: string, update: KanbanCardUpdate): Promise<void> {
-    await this.rest.kanbanCardUpdate(id, update)
-  }
-
-  async createKanbanCard(card: KanbanCardCreate): Promise<void> {
-    await this.rest.kanbanCardCreate(card)
   }
 
   async listSkills(): Promise<SkillSummary[]> {

@@ -247,7 +247,6 @@ export default function RootLayout() {
                 <Stack.Screen name="sessions" />
                 <Stack.Screen name="artifacts/index" />
                 <Stack.Screen name="artifacts/[id]" />
-                <Stack.Screen name="boards" />
                 <Stack.Screen name="settings" />
                 <Stack.Screen name="chat/[id]" />
                 <Stack.Screen name="logs" />
@@ -309,7 +308,6 @@ function AppSidebar() {
       activePath={pathname}
       paired={Boolean(agent)}
       supportsArtifacts={backend?.capabilities.artifacts.store === true}
-      supportsBoards={backend?.capabilities.extras.boards === true}
       supportsScheduled={backend?.capabilities.extras.cron === true}
       onOpenSession={id => router.push(`/chat/${id}`)}
       // `navigate` returns to a top-level destination already on the stack
