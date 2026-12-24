@@ -696,7 +696,8 @@ export class HermesBackend implements AgentBackend {
 
   async createSession(opts: NewSessionOptions): Promise<SessionId> {
     const created = await this.gateway.request<{ session_id: string; stored_session_id?: string }>('session.create', {
-      cwd: opts.cwd ?? '',
+      // An empty folder is refused by newer hosts; left out, the host uses its own.
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.model ? { model: opts.model } : {}),
       ...(this.config.profile ? { profile: this.config.profile } : {})
     })

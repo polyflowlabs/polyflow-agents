@@ -176,8 +176,7 @@ memory:
     agent: hermes
 display:
   show_reasoning: false
-# It has no shell. Were one ever switched on, it would be the sandbox's.
-{SANDBOX.format(key=HOME / "sandbox" / "id_ed25519")}plugins:
+plugins:
   enabled:
     - polyflow_agents_push
   disabled: []

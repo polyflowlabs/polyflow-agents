@@ -130,9 +130,9 @@ class Agent(unittest.TestCase):
         # The store's key goes in the environment file, never in this one.
         self.assertEqual(re.findall(r"api_key: (\S+)", text), ["none"])
 
-    def test_the_private_agent_has_no_shell_and_would_use_the_sandbox(self) -> None:
+    def test_the_private_agent_has_no_shell_settings_at_all(self) -> None:
         text = start.config_yaml("qwen3-4b")
-        self.assertIn("  backend: ssh\n  ssh_host: sandbox\n", text)
+        self.assertNotIn("terminal:", text)
         self.assertIn("allow_lazy_installs: false", text)
 
     def cloud(self, url: str = "") -> str:

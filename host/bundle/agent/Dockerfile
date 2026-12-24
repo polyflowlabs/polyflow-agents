@@ -15,6 +15,19 @@ RUN set -eu; export PATH="/command:$PATH" HERMES_HOME=/opt/polyflow/seed HOME=/o
     test -f node_modules/@openviking/hermes-plugin/run.mjs; \
     mv /opt/polyflow/seed/plugins /opt/polyflow/plugins; rm -rf /opt/polyflow/seed /opt/polyflow/plugins/*.lock
 
+# The phone app and the watch bridge, as already installed on people's
+# devices, start a chat with an empty working folder. This Hermes refuses that
+# where earlier ones took it to mean "yours". Read empty as not given; the
+# build stops if the line this changes is no longer there.
+RUN python3 - <<'PY'
+from pathlib import Path
+path = Path("/opt/hermes/gateway/session_policy.py")
+text = path.read_text()
+old = "    cwd_named = 'cwd' in params\n"
+assert text.count(old) == 1, "session_policy.py has changed: look at the empty-cwd patch again"
+path.write_text(text.replace(old, "    cwd_named = bool(params.get('cwd'))\n"))
+PY
+
 COPY polyflow_agents_push /opt/polyflow/plugins/polyflow_agents_push
 COPY bundle/agent/start.py /opt/polyflow/start.py
 

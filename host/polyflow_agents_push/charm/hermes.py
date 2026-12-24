@@ -325,7 +325,7 @@ class HermesClient(HermesPort):
                 stored = None
 
         if not stored:
-            result = await self._rpc("session.create", {"cwd": "", **profile})
+            result = await self._rpc("session.create", dict(profile))
             runtime = str(result["session_id"])
             stored = str(result.get("stored_session_id") or runtime)
             self._stored[conversation] = stored
