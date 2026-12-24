@@ -317,6 +317,8 @@ class Images(unittest.TestCase):
         workflow = (HERE.parent.parent / ".github" / "workflows" / "host-images.yml").read_text()
         rows = dict(re.findall(r"- \{ name: (\w+), context: \S+, file: (\S+) \}", workflow))
         self.assertEqual(set(rows), built)
+        # The job that joins the two processors' builds names the images again.
+        self.assertEqual(set(re.search(r"for image in ([\w ]+); do", workflow).group(1).split()), built)
         for file in rows.values():
             self.assertTrue((HERE.parent.parent / file).is_file(), file)
         wrapper = (HERE / "polyflow-host").read_text()

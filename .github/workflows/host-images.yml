@@ -2,7 +2,12 @@ name: Host images
 
 # Builds the images of the host bundle (host/bundle) and, on main, publishes
 # them to GitHub's container registry, where `polyflow-host up` downloads them.
-# A pull request only builds, for one kind of processor, and publishes nothing.
+# A pull request only builds, and publishes nothing.
+#
+# Each image is built once for each kind of processor, on a runner of that
+# kind (emulating the other one took the store image 25 minutes), and keeps
+# its layers in the Actions cache, so an image nothing changed in is done in
+# seconds. On main the two builds are then joined under one name.
 #
 #   main          -> :latest and :sha-<commit>
 #   tag host-v1.2 -> :1.2
@@ -25,18 +30,19 @@ permissions:
 
 jobs:
   image:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    name: ${{ matrix.image.name }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
+        arch: [amd64, arm64]
         # One row for each service the bundle builds; a test in
         # host/bundle/test_bundle.py holds this list to compose.yml.
-        include:
+        image:
           - { name: models, context: host/bundle/models, file: host/bundle/models/Dockerfile }
           - { name: store, context: host/bundle/store, file: host/bundle/store/Dockerfile }
           - { name: sync, context: host, file: host/bundle/sync/Dockerfile }
@@ -45,27 +51,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The agent and the sandbox start from images of several gigabytes.
+      # The agent and the sandbox start from images of several gigabytes. The
+      # others fit as the runner comes, and clearing it costs a minute or two.
       - name: Make room
+        if: matrix.image.name == 'agent' || matrix.image.name == 'sandbox'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
+      # Published under a name that says which processor it is for; the
+      # `publish` job below joins the two under the name people download.
       - name: Decide what to publish
         id: plan
         env:
-          IMAGE: ghcr.io/${{ github.repository_owner }}/polyflow-host-${{ matrix.name }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/polyflow-host-${{ matrix.image.name }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          publish=false platforms=linux/amd64 tags="$IMAGE:build"
+          publish=false tags="$IMAGE:build"
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             case "$GITHUB_REF" in
-              refs/heads/main) publish=true; tags="$IMAGE:latest,$IMAGE:sha-${GITHUB_SHA::12}" ;;
-              refs/tags/host-v*) publish=true; tags="$IMAGE:${GITHUB_REF_NAME#host-v}" ;;
+              refs/heads/main) publish=true; tags="$IMAGE:sha-${GITHUB_SHA::12}-$ARCH" ;;
+              refs/tags/host-v*) publish=true; tags="$IMAGE:${GITHUB_REF_NAME#host-v}-$ARCH" ;;
             esac
           fi
-          [ "$publish" = false ] || platforms=linux/amd64,linux/arm64
-          { echo "publish=$publish"; echo "platforms=$platforms"; echo "tags=$tags"; } >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        if: steps.plan.outputs.publish == 'true'
+          { echo "publish=$publish"; echo "tags=$tags"; } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -78,13 +85,52 @@ jobs:
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
-          platforms: ${{ steps.plan.outputs.platforms }}
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.file }}
+          platforms: linux/${{ matrix.arch }}
           push: ${{ steps.plan.outputs.publish == 'true' }}
           tags: ${{ steps.plan.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.description=Polyflow host: ${{ matrix.name }}
+            org.opencontainers.image.description=Polyflow host: ${{ matrix.image.name }}
           provenance: false
+          # One cache for each image and processor. A pull request reads
+          # main's and writes its own.
+          cache-from: type=gha,scope=host-${{ matrix.image.name }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=host-${{ matrix.image.name }}-${{ matrix.arch }}
+
+  # Joins the two builds of each image under the names `polyflow-host up`
+  # downloads. Only once every build has succeeded, so `latest` never names
+  # an image that exists for one kind of processor and not the other.
+  publish:
+    name: publish
+    needs: image
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/host-v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Join the builds under one name
+        env:
+          BASE: ghcr.io/${{ github.repository_owner }}/polyflow-host
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main) built="sha-${GITHUB_SHA::12}"; names="latest $built" ;;
+            refs/tags/host-v*) built="${GITHUB_REF_NAME#host-v}"; names="$built" ;;
+          esac
+          for image in models store sync agent sandbox; do
+            tags=""
+            for name in $names; do tags="$tags -t $BASE-$image:$name"; done
+            docker buildx imagetools create $tags "$BASE-$image:$built-amd64" "$BASE-$image:$built-arm64"
+          done
