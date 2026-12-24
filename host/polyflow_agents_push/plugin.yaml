@@ -7,8 +7,9 @@ description: >
   observer hooks for approvals, clarify questions, artifacts and finished turns, a
   send-only gateway platform so cron jobs can deliver to a phone, backend routes
   under /api/plugins/polyflow_agents_push/ where devices register and artifacts live,
-  and the `apps` toolset: tools for the agent to build small apps the phone runs and
-  to save a file by its content.
+  the `apps` toolset: tools for the agent to build small apps the phone runs and
+  to save a file by its content, and the `handoff` toolset: one tool with which the
+  private agent hands a task to the cloud agent once the person has read it.
 author: Drew Swinney
 provides_tools:
   - app_create
@@ -16,6 +17,7 @@ provides_tools:
   - app_read
   - app_list
   - artifact_save
+  - handoff_to_cloud
 optional_env:
   - name: POLYFLOW_AGENTS_PUSH_HOME_CHANNEL
     description: "Cron delivery target for `deliver=polyflow_agents_push`. Any non-empty value; devices come from the registry, not from here."

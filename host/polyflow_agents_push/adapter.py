@@ -500,6 +500,19 @@ def register(ctx: Any) -> None:
     except Exception:
         logger.warning("[polyflow_agents_push] tool registration FAILED", exc_info=True)
 
+    # Handing a task to the cloud agent (`handoff.py`). Registered apart from
+    # the rest, in a toolset of its own: both agents load this plugin, and
+    # only the private one is ever offered this.
+    try:
+        from . import handoff
+
+        if handoff.register_tool(ctx):
+            registered.append("the hand-off tool")
+    except (ImportError, AttributeError):
+        logger.debug("[polyflow_agents_push] this Hermes takes no tools from plugins")
+    except Exception:
+        logger.warning("[polyflow_agents_push] hand-off tool registration FAILED", exc_info=True)
+
     for hook_name, callback in (
         ("pre_approval_request", _safe(_on_approval_request)),
         ("post_approval_response", _safe(_on_approval_response)),
