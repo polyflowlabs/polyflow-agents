@@ -228,6 +228,28 @@ def check_profile_stamping(module, home: Path) -> None:
     if devices.profile_label_for_home(root) is not None:
         fail(f"the deployment root home should not name a profile, got {devices.profile_label_for_home(root)!r}")
 
+    # One store for the machine, whichever profile's plugin host is asking: a
+    # profile's home is answered with the home it sits under.
+    if devices.root_home_for(greg) != root.resolve():
+        fail(f"a profile's home should lead to the machine's home, got {devices.root_home_for(greg)!r}")
+    if devices.root_home_for(root) != root:
+        fail(f"the machine's home should be left as it is, got {devices.root_home_for(root)!r}")
+
+    # A request that names no profile is about the one it is running under. In
+    # a profile's own plugin host that is the profile, not the default one.
+    was = devices.current_profile_name
+    try:
+        devices.current_profile_name = lambda: "cloud"
+        if module._app_profile(None) != "cloud" or module._project_profile(None, None) != "cloud":
+            fail("a request with no profile, served under `cloud`, should be about `cloud`")
+        if module._app_profile("default") != "" or module._project_profile("cloud", {"profile": "default"}) != "":
+            fail("a profile the request names should win over the one it is running under")
+        devices.current_profile_name = lambda: "default"
+        if module._app_profile(None) != "" or module._project_profile(None, None) != "":
+            fail("a request with no profile, served by the main process, should be about the default one")
+    finally:
+        devices.current_profile_name = was
+
     # --- The stamped payload ---------------------------------------------
     # A device registered against the *default* profile's agent id, while the
     # turn is actually firing under `greg`. The old bug: the payload carried
