@@ -18,6 +18,10 @@
  *   allowed: every page is written with the policy for *today's* grants at
  *   its very top. Nothing a previous run left there survives.
  *
+ * Beside the app's own files go the two of the UI runtime (§8.7), under
+ * names no file of the app's may have. They come from this build, not from
+ * the host.
+ *
  * Nothing here trusts the manifest's paths: `parseAppManifest` has already
  * refused any that are not plain relative paths of known types, and this
  * file checks again before it joins one to a folder.
@@ -27,7 +31,10 @@ import { Directory, File, Paths } from 'expo-file-system'
 import { sha256 } from 'js-sha256'
 
 import { withAppCsp, isInertSvg } from '@/apps/csp'
+import { isReservedAppPath, usesAppUi } from '@/apps/ui'
+import { APP_UI_SCRIPT, APP_UI_STYLES } from '@/apps/ui-runtime'
 import { decodeUtf8 } from '@/apps/utf8'
+import { loadAppUi } from './app-ui'
 import { appFileExtension, isAppPath, MAX_APP_BYTES, MAX_APP_FILE_BYTES, MAX_APP_FILES, type AppFile, type AppManifest, type ArtifactBytes } from '@/domain'
 
 const ROOT = 'polyflow-apps'
@@ -143,6 +150,8 @@ async function layOut({ agentId, manifest, csp, read }: PrepareAppOptions): Prom
   // person's own machine is not helped by 64 requests at once.
   for (const file of files) {
     if (!isAppPath(file.path)) throw new Error('This app names a file this phone will not write.')
+    // Not fetched at all: the name belongs to the runtime, written below.
+    if (isReservedAppPath(file.path)) continue
 
     fetched.push({ file, blob: await blobFor(blobs, file, read) })
   }
@@ -154,7 +163,8 @@ async function layOut({ agentId, manifest, csp, read }: PrepareAppOptions): Prom
 
   ensure(run)
 
-  const skipped: PreparedApp['skipped'] = []
+  const skipped: PreparedApp['skipped'] = files.filter(file => isReservedAppPath(file.path)).map(file => ({ path: file.path, reason: "a name kept for the phone's own UI files" }))
+  let needsUi = false
 
   for (const { file, blob } of fetched) {
     const target = new File(run, ...file.path.split('/'))
@@ -173,6 +183,7 @@ async function layOut({ agentId, manifest, csp, read }: PrepareAppOptions): Prom
         continue
       }
 
+      needsUi ||= usesAppUi(text)
       target.writeSync(withAppCsp(text, csp))
     } else if (extension === 'svg') {
       // A picture that carries script is a page, and a page that never had
@@ -186,6 +197,20 @@ async function layOut({ agentId, manifest, csp, read }: PrepareAppOptions): Prom
     } else {
       blob.copySync(target)
     }
+  }
+
+  // The UI runtime, last, so nothing laid out above can be where it goes.
+  // An app that does not link it runs without it; one that does is not run
+  // half-drawn.
+  try {
+    const ui = await loadAppUi()
+
+    ui.script.copySync(new File(run, APP_UI_SCRIPT.name))
+    ui.styles.copySync(new File(run, APP_UI_STYLES.name))
+  } catch {
+    if (needsUi) throw new Error('This app needs the Polyflow UI files, which could not be loaded. Check the connection and reload.')
+
+    skipped.push({ path: APP_UI_SCRIPT.name, reason: 'the UI files could not be loaded' })
   }
 
   forgetOtherVersions(agentId, manifest, new Set(files.map(file => file.sha256)))
