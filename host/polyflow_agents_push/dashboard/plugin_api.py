@@ -545,9 +545,27 @@ async def open_share(token: str, download: bool = False) -> FileResponse:
 # ---------------------------------------------------------------------------
 
 
+def _request_profile(query: str | None) -> str | None:
+    """The profile a request is about: the one it names, else the one it is running under.
+
+    The app names its agent with `?profile=` on every request. Hermes reads
+    that to choose where the request is served, and a profile that has this
+    plugin of its own is served by its own plugin host — where the parameter
+    cannot be relied on to arrive, and where "no profile named" used to be
+    read as the default one. So the cloud agent's requests were answered as
+    the private agent's. A request that names nothing is about the profile
+    it is running under, which in the main process is the default one, as
+    before.
+    """
+    if query is not None:
+        return query
+
+    return devices.current_profile_name()
+
+
 def _app_profile(query: str | None) -> str:
     try:
-        return apps.normalize_profile(query)
+        return apps.normalize_profile(_request_profile(query))
     except apps.AppError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
@@ -652,7 +670,7 @@ async def app_data_delete(app_id: str, key: str, profile: str | None = None) -> 
 
 def _project_profile(query: str | None, body: Dict[str, Any] | None = None) -> str:
     """Which profile's projects a request is about. The body's word wins over the query's."""
-    chosen = body.get("profile") if body is not None and "profile" in body else query
+    chosen = body.get("profile") if body is not None and "profile" in body else _request_profile(query)
 
     try:
         return projects.normalize_profile(chosen)

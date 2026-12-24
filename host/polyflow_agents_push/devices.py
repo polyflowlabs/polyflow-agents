@@ -64,13 +64,42 @@ def _hermes_home() -> Path:
     try:
         from hermes_constants import get_process_hermes_home
 
-        return Path(get_process_hermes_home())
+        home = Path(get_process_hermes_home())
     except Exception:
         # Older Hermes, or no Hermes at all (the CLI's `status` runs outside it).
         # `HERMES_HOME` is what that function reads anyway, so read it directly
         # rather than falling back to `get_hermes_home()`, which would put the
         # override — and this whole bug — straight back.
-        return Path(os.environ.get("HERMES_HOME", "").strip() or Path.home() / ".hermes")
+        home = Path(os.environ.get("HERMES_HOME", "").strip() or Path.home() / ".hermes")
+
+    return root_home_for(home)
+
+
+def root_home_for(home: Path | str) -> Path:
+    """The machine's home for a process home: itself, or the home a profile sits under.
+
+    The process home is not always the machine's. A profile that has this
+    plugin in its own `plugins/` folder gets a plugin host of its own, started
+    with `HERMES_HOME` set to `<root>/profiles/<name>`, and Hermes sends that
+    profile's plugin requests (`?profile=<name>`) there. Its "process home" is
+    the profile's folder, so everything kept "at machine level" was kept a
+    second time under the profile: the phone, asking as the cloud agent, was
+    answered from an empty store while the agent's tools, which run in the
+    main process, wrote to the real one. An app the cloud agent built was
+    saved and never listed.
+
+    One machine, one store: a home of the shape `<root>/profiles/<name>` is
+    answered with `<root>`. The same shape `profile_label_for_home` reads.
+    """
+    path = Path(home)
+
+    if profile_label_for_home(path) is None:
+        return path
+
+    try:
+        return path.expanduser().resolve().parent.parent
+    except Exception:
+        return path
 
 
 def store_path() -> Path:
