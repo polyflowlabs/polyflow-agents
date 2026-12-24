@@ -38,7 +38,7 @@ const SCREEN_PAD = 16
 /**
  * Artifacts (`docs/artifacts.md` §6) — what the agent produced, and what was sent to it.
  *
- * Top-level from the sidebar, or scoped to one conversation from a chat's
+ * Top-level from the sidebar (only on a host without projects), or scoped to one conversation from a chat's
  * header (`?session=`). Pictures are tiles, everything else is a row, and both
  * are grouped by the day they last changed — a file the agent keeps rewriting
  * surfaces where its latest version belongs.

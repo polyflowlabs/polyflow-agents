@@ -83,7 +83,7 @@ export function Sidebar({
    * these at yet", not as features that vanished.
    */
   paired: boolean
-  /** Whether the host keeps artifacts (`docs/artifacts.md`); the row is absent, not disabled, without it. */
+  /** Whether the host keeps artifacts (`docs/artifacts.md`). The row is drawn only where there are no projects to reach them from. */
   supportsArtifacts: boolean
   /** Whether the agent has a scheduler (§7.20); absent, not disabled, without one. */
   supportsScheduled: boolean
@@ -155,7 +155,11 @@ export function Sidebar({
               onNavigate('/sessions')
             }}
           />
-          {supportsArtifacts ? (
+          {/* With projects, what was made is reached from the project that
+              made it (home's header), and a list of everything from
+              everywhere is a second place to look for the same thing. A host
+              without projects has no such button, so it keeps the row. */}
+          {supportsArtifacts && !projects ? (
             <NavRow
               icon="box-archive"
               label="Artifacts"
