@@ -4,7 +4,8 @@ Three faces, loaded by up to three processes (see `docs/push-relay.md` §2, §3)
 
 - **Hooks**, registered wherever a turn runs — for this app, `hermes serve`.
   They observe approvals, clarify questions, artifacts and finished turns and
-  push them out.
+  push them out. Beside them, the agent's own **tools** (`tools.py`): building
+  an app, and saving a file by its content.
 - **A platform**, registered in the messaging gateway, so cron jobs can
   `deliver=polyflow_agents_push`.
 - **Backend routes**, in `dashboard/plugin_api.py`, mounted by the web server
@@ -483,6 +484,22 @@ def register(ctx: Any) -> None:
     except Exception:
         logger.warning("[polyflow_agents_push] phone sign-in registration FAILED", exc_info=True)
 
+    # The agent's tools for building apps and saving a file by its content
+    # (`tools.py`). An older Hermes has no `register_tool`, and then the
+    # plugin is what it was without them; a Hermes that loaded `tools.py`
+    # itself already holds them, and registering again changes nothing.
+    try:
+        from . import tools
+
+        names = tools.register_tools(ctx)
+
+        if names:
+            registered.append(f"{len(names)} tool(s)")
+    except (ImportError, AttributeError):
+        logger.debug("[polyflow_agents_push] this Hermes takes no tools from plugins")
+    except Exception:
+        logger.warning("[polyflow_agents_push] tool registration FAILED", exc_info=True)
+
     for hook_name, callback in (
         ("pre_approval_request", _safe(_on_approval_request)),
         ("post_approval_response", _safe(_on_approval_response)),
@@ -502,7 +519,7 @@ def register(ctx: Any) -> None:
     # and the difference is the whole game: `hermes serve` runs the turns, and
     # if its hooks are not registered nothing is ever sent, with nothing said.
     logger.info(
-        "[polyflow_agents_push] registered %d hook(s) in pid %d: %s",
+        "[polyflow_agents_push] registered %d thing(s) in pid %d: %s",
         len(registered),
         os.getpid(),
         ", ".join(registered) or "none",

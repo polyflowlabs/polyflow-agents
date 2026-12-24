@@ -18,6 +18,7 @@ to register one yet.
 | Approval answered anywhere | `post_approval_response` hook | data-only, so the app can dismiss a stale banner |
 | Agent question | `pre_tool_call` on `clarify` | the question |
 | Artifact produced | `post_tool_call` on `ARTIFACT_TOOLS` | "Artifact ready", naming the artifact by its title — and the file is kept (below) |
+| App built or changed, file saved | the `apps` tools themselves | "App ready" / "Artifact ready" — the tools carry the content and keep it (below) |
 | Turn finished | `post_llm_call` hook | "Turn finished" + the start of the reply |
 | Cron job output | `deliver=polyflow_agents_push` delivery target | the rendered output |
 
@@ -174,6 +175,53 @@ A rewrite of the same path in the same session updates the row and bumps its
 `version` rather than adding a row — and keeps the bytes it replaced, up to
 `MAX_ARCHIVED_VERSIONS` (10) back, so an earlier draft can still be opened.
 
+## Apps, and files saved by a tool
+
+The capture hook above reads a path off the disk of the process that ran the
+turn. That finds nothing when the agent's files are somewhere else — in the
+bundle, the cloud agent writes inside its sandbox container and the private
+agent has no file tools — so the plugin also registers tools that carry the
+content (`tools.py`, toolset `apps`):
+
+| Tool | Does |
+|---|---|
+| `artifact_save` | one file, from content: `{name, content, mime_type?, encoding?}` |
+| `app_create` | a small web app the phone runs: `{name, files, description?, entry?, domains?}` |
+| `app_update` | a new version: only the files named change, `null` removes one |
+| `app_read` / `app_list` | the agent looking at what it built |
+
+They are registered with `ctx.register_tool(name=, toolset=, schema=, handler=,
+description=)`; a Hermes without `register_tool` does not get them and
+everything else here still works. A plugin toolset is on unless a profile's
+`platform_toolsets` leaves it out, so add `apps` to that list for the platform
+you run (`cli` for `hermes serve`) if the tools do not appear. The bundle names
+it for both of its profiles. The tools write into this store and read nothing
+else, and an app is found only under the profile that built it.
+
+An app is an artifact of kind `app` whose bytes are its manifest; its files are
+kept by hash beside the store, and it has a small JSON store of its own that
+the phone reads and writes on its behalf:
+
+```
+~/.hermes/polyflow_agents_push/artifacts/
+  apps/<id>/<sha256>    # an app's files, by content
+  artifacts.db          # … and the `app_data` table
+```
+
+| Route | Does |
+|---|---|
+| `GET /apps?profile=` | this profile's apps |
+| `GET /apps/{id}?v=` | the manifest: `{id, name, description, entry, files:[{path,size,sha256}], domains, version, profile, createdAt, updatedAt}` |
+| `GET /apps/{id}/files/{path}?v=` | one file, always as an attachment with a `sandbox` policy — never a page on this origin |
+| `GET /apps/{id}/data` | the keys the app has kept |
+| `GET` / `PUT` / `DELETE /apps/{id}/data/{key}` | one JSON value, `{value}`; 64 KB a value, 200 keys and 1 MB an app |
+
+Limits: 64 files, 512 KB each, 2 MB an app; relative paths of known types
+only; up to 10 outside hostnames, which the *phone* asks its owner about — the
+host only records what the app would like. The phone runs an app from its own
+disk, sealed, and treats it as hostile code; how, and where that is weak, is
+[`docs/artifacts.md`](https://github.com/polyflowlabs/polyflow-agents/blob/main/docs/artifacts.md) §8.
+
 ## Projects
 
 A project is a name and one ongoing conversation; the app opens onto the
@@ -211,6 +259,14 @@ empty and was logged as failed.
 
 ## Known weak points
 
+- **`/artifacts/{id}/content` and `/share/{token}` serve what the agent
+  wrote, inline, from this host.** An HTML or SVG artifact opened in a browser
+  that is signed in to the dashboard would be a page on the dashboard's own
+  origin. Those types are answered with `Content-Security-Policy: sandbox
+  allow-scripts allow-popups`, which gives the page an origin of its own, so
+  its script cannot read this host's routes as the person. That rests on the
+  browser honouring the header; a client that ignores it gets no protection,
+  and a sandboxed page can still *send* requests it cannot read.
 - **Cron success and failure are indistinguishable.** Delivery targets carry no
   status, so `_looks_like_failure()` greps the rendered output for `error`,
   `failed`, `traceback`. The app's preference is failures-only, so a job whose

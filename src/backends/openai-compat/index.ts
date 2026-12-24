@@ -31,7 +31,7 @@ export const OPENAI_COMPAT_CAPABILITIES: Capabilities = {
   // process there to hold a device registry, and no approvals to push about.
   push: { register: false },
   // Nor anywhere to keep a file: completions in, completions out.
-  artifacts: { store: false, share: false },
+  artifacts: { store: false, share: false, apps: false },
   // Nor a list of projects: there is nothing on the other end but a model.
   projects: false
 }
@@ -244,6 +244,30 @@ export class OpenAiCompatBackend implements AgentBackend {
 
   async unshareArtifact(): Promise<never> {
     throw new NotImplemented('artifact sharing')
+  }
+
+  async getApp(): Promise<never> {
+    throw new NotImplemented('apps')
+  }
+
+  async readAppFile(): Promise<never> {
+    throw new NotImplemented('apps')
+  }
+
+  async listAppDataKeys(): Promise<never> {
+    throw new NotImplemented('apps')
+  }
+
+  async getAppData(): Promise<never> {
+    throw new NotImplemented('apps')
+  }
+
+  async setAppData(): Promise<never> {
+    throw new NotImplemented('apps')
+  }
+
+  async deleteAppData(): Promise<never> {
+    throw new NotImplemented('apps')
   }
 
   async listProjects(): Promise<never> {

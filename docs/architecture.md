@@ -274,7 +274,7 @@ interface Capabilities {
   logs:     { events: boolean }
   media:    { images: boolean; audioIn: boolean; audioOut: boolean }
   push:     { register: boolean }
-  artifacts:{ store: boolean; share: boolean }   // the host plugin's store, artifacts.md
+  artifacts:{ store: boolean; share: boolean; apps: boolean }   // the host plugin's store, artifacts.md; apps §8
 }
 ```
 

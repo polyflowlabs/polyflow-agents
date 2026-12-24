@@ -5,9 +5,17 @@ version: 0.4.0
 description: >
   Push notifications and the artifact store for the Polyflow Agents app. Registers
   observer hooks for approvals, clarify questions, artifacts and finished turns, a
-  send-only gateway platform so cron jobs can deliver to a phone, and backend routes
-  under /api/plugins/polyflow_agents_push/ where devices register and artifacts live.
+  send-only gateway platform so cron jobs can deliver to a phone, backend routes
+  under /api/plugins/polyflow_agents_push/ where devices register and artifacts live,
+  and the `apps` toolset: tools for the agent to build small apps the phone runs and
+  to save a file by its content.
 author: Drew Swinney
+provides_tools:
+  - app_create
+  - app_update
+  - app_read
+  - app_list
+  - artifact_save
 optional_env:
   - name: POLYFLOW_AGENTS_PUSH_HOME_CHANNEL
     description: "Cron delivery target for `deliver=polyflow_agents_push`. Any non-empty value; devices come from the registry, not from here."

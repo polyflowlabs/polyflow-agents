@@ -93,7 +93,9 @@ MAX_ARCHIVED_VERSIONS = 10
 # What `origin` may be. `agent` produced it; `upload` the phone sent it.
 ORIGINS = ("agent", "upload")
 
-KINDS = ("image", "video", "audio", "document", "code", "data", "other")
+# `app` is never derived from a file's type: it is what `apps.py` files an
+# app's manifest as, so the app shows in this same list (`docs/artifacts.md` §8).
+KINDS = ("image", "video", "audio", "document", "code", "data", "app", "other")
 
 # `mimetypes` is wrong or silent for the extensions an agent writes most. `.ts`
 # is the one that bites — the stdlib says `video/mp2t`, and a TypeScript file
@@ -226,7 +228,8 @@ CREATE TABLE IF NOT EXISTS artifacts (
     share_created_at INTEGER,
     share_expires_at INTEGER,
     title            TEXT,
-    title_custom     INTEGER NOT NULL DEFAULT 0
+    title_custom     INTEGER NOT NULL DEFAULT 0,
+    profile          TEXT
 );
 CREATE INDEX IF NOT EXISTS artifacts_by_session ON artifacts (session_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS artifacts_by_time ON artifacts (updated_at DESC);
@@ -285,7 +288,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     """
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(artifacts)")}
 
-    for column, definition in (("title", "TEXT"), ("title_custom", "INTEGER NOT NULL DEFAULT 0")):
+    # `profile` came later still, with apps: the one kind of row that belongs
+    # to a profile (`apps.py`). Every other row leaves it null.
+    for column, definition in (("title", "TEXT"), ("title_custom", "INTEGER NOT NULL DEFAULT 0"), ("profile", "TEXT")):
         if column in columns:
             continue
 
@@ -595,6 +600,9 @@ def record(
     source_path: Optional[str] = None,
     mime_type: Optional[str] = None,
     title: Optional[str] = None,
+    artifact_id: Optional[str] = None,
+    kind: Optional[str] = None,
+    profile: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Store one file. Returns the public row.
 
@@ -608,6 +616,13 @@ def record(
     given, the title is read off the bytes (`derive_title`) — and read again
     on each rewrite, so a report whose heading changed is listed under its
     new heading, unless someone has since named it by hand.
+
+    `artifact_id`, `kind` and `profile` are for `apps.py`, which files an
+    app's manifest here so the app is listed with everything else. With an
+    `artifact_id` the row is found by that id and by nothing else — an app
+    is updated from any session, long after the one that made it — and a
+    new row takes the id given. `kind` is filed as said rather than read off
+    the name, and `profile` is kept on a new row.
     """
     if origin not in ORIGINS:
         raise ValueError(f"origin must be one of {ORIGINS}")
@@ -618,7 +633,10 @@ def record(
 
     display = safe_name(name)
     mime = mime_for(display, mime_type)
-    kind = kind_for(mime, display)
+    if kind is not None and kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}")
+
+    kind = kind or kind_for(mime, display)
     digest = hashlib.sha256(data).hexdigest()
     key_path = source_path or display
     given = clean_title(title)
@@ -631,10 +649,13 @@ def record(
 
     try:
         with conn:
-            existing = conn.execute(
-                "SELECT * FROM artifacts WHERE origin = ? AND COALESCE(session_id, '') = ? AND COALESCE(source_path, name) = ?",
-                (origin, session_id or "", key_path),
-            ).fetchone()
+            if artifact_id is not None:
+                existing = conn.execute("SELECT * FROM artifacts WHERE id = ?", (artifact_id,)).fetchone()
+            else:
+                existing = conn.execute(
+                    "SELECT * FROM artifacts WHERE origin = ? AND COALESCE(session_id, '') = ? AND COALESCE(source_path, name) = ?",
+                    (origin, session_id or "", key_path),
+                ).fetchone()
 
             if existing is not None:
                 row = _row_to_dict(existing)
@@ -666,18 +687,18 @@ def record(
 
                 return to_public(_row_to_dict(fresh))
 
-            artifact_id = secrets.token_hex(12)
+            artifact_id = artifact_id or secrets.token_hex(12)
             suffix = Path(display).suffix.lower()[:16]
             stored = f"{artifact_id}{suffix}"
 
             _write_bytes(files_dir() / stored, data)
             conn.execute(
                 "INSERT INTO artifacts (id, name, kind, mime_type, size, sha256, session_id, origin, tool, "
-                "source_path, file, created_at, updated_at, version, title, title_custom) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                "source_path, file, created_at, updated_at, version, title, title_custom, profile) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
                 (
                     artifact_id, display, kind, mime, len(data), digest, session_id or None, origin, tool, source_path, stored, now, now,
-                    given or derive_title(display, data, mime), 1 if given else 0,
+                    given or derive_title(display, data, mime), 1 if given else 0, profile,
                 ),
             )
 
@@ -809,10 +830,21 @@ def list_rows(
     kind: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    profile: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """Newest first, by last change. Returns `(rows, total)` so a page knows what it is a page of."""
+    """Newest first, by last change. Returns `(rows, total)` so a page knows what it is a page of.
+
+    Given a `profile` (`""` for the default one), apps that belong to another
+    profile are left out: an app can only be opened under the agent that
+    built it (`apps.py`), and a row that opens nothing is worse than no row.
+    Every other artifact is listed whatever the profile, as it always was.
+    """
     clauses: List[str] = []
     params: List[Any] = []
+
+    if profile is not None:
+        clauses.append("(kind != 'app' OR COALESCE(profile, '') = ?)")
+        params.append(profile)
 
     if session_id:
         clauses.append("session_id = ?")

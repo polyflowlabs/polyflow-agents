@@ -6,11 +6,13 @@ import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Tex
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { Artifact, ArtifactVersion } from '@/domain'
+import { deleteAppCache } from '@/platform/app-cache'
 import { ensureArtifactFile, useArtifactFile } from '@/platform/artifact-cache'
 import { useBackend } from '@/state/ConnectionProvider'
 import { useAgentScopedRoute } from '@/state/agent-scope'
 import { useSelectedAgent, useSelectedServer } from '@/state/agents'
-import { useArtifact, useArtifactActions, useArtifactVersions } from '@/state/artifacts'
+import { useAppGrants } from '@/state/app-grants'
+import { supportsApps, useArtifact, useArtifactActions, useArtifactVersions } from '@/state/artifacts'
 import { withAgent } from '@/ui/components/AgentGate'
 import { ArtifactPreview } from '@/ui/components/ArtifactPreview'
 import { Card, Divider } from '@/ui/components/Card'
@@ -19,7 +21,7 @@ import { ImageViewer } from '@/ui/components/ImageViewer'
 import { PDF_IN_SHEET, PreviewSheet } from '@/ui/components/PreviewSheet'
 import { ScreenHeader, useHeaderInset } from '@/ui/components/ScreenHeader'
 import { Text } from '@/ui/components/Text'
-import { describeOrigin, formatBytes, isTextLike, kindLabel, previewLabel, previewMode, shareCaption } from '@/ui/artifacts'
+import { artifactRoute, describeOrigin, formatBytes, isAppArtifact, isTextLike, kindLabel, previewLabel, previewMode, shareCaption } from '@/ui/artifacts'
 import { clockTime, relativeTime } from '@/ui/format'
 import { useTheme } from '@/ui/ThemeProvider'
 
@@ -95,7 +97,12 @@ function ArtifactScreen() {
   const [notice, setNotice] = useState<string | null>(null)
   const [previewing, setPreviewing] = useState(false)
 
-  const mode = shown ? previewMode(shown, PDF_IN_SHEET) : null
+  // An app is its files, run in a screen of its own (§8). Here it is a row
+  // in the store like any other — named, dated, versioned, deletable — and
+  // what it is not is a file to preview or hand to another app.
+  const isApp = shown ? isAppArtifact(shown) : false
+  const forgetApp = useAppGrants(state => state.forget)
+  const mode = shown && !isApp ? previewMode(shown, PDF_IN_SHEET) : null
 
   useEffect(() => {
     if (!copied) return
@@ -174,7 +181,14 @@ function ArtifactScreen() {
         style: 'destructive',
         onPress: () =>
           actions.remove.mutate(artifact.id, {
-            onSuccess: () => router.back(),
+            onSuccess: () => {
+              if (isAppArtifact(artifact)) {
+                forgetApp(agent.id, artifact.id)
+                deleteAppCache(agent.id, artifact.id)
+              }
+
+              router.back()
+            },
             onError: error => setNotice(String((error as Error).message))
           })
       }
@@ -195,9 +209,15 @@ function ArtifactScreen() {
               </Card>
             ) : null}
 
-            <Preview artifact={shown} onOpen={mode ? () => setPreviewing(true) : undefined} />
+            {isApp ? null : <Preview artifact={shown} onOpen={mode ? () => setPreviewing(true) : undefined} />}
 
             <Card>
+              {isApp && !kept && supportsApps(backend) ? (
+                <>
+                  <ActionRow icon="play" label="Open the app" onPress={() => router.push(artifactRoute(artifact) as never)} />
+                  <Divider />
+                </>
+              ) : null}
               {mode ? (
                 <>
                   <ActionRow icon="eye" label={previewLabel(mode)} onPress={() => setPreviewing(true)} />
@@ -252,7 +272,7 @@ function ArtifactScreen() {
 
             {!kept ? <Versions artifact={artifact} versions={versions.data ?? null} error={versions.error ? String((versions.error as Error).message) : null} /> : null}
 
-            <View style={styles.group}>
+            <View style={[styles.group, isApp && styles.hidden]}>
               <Text variant="sectionHeader" style={styles.groupLabel}>
                 Share
               </Text>
@@ -620,6 +640,7 @@ const styles = StyleSheet.create({
   body: { paddingHorizontal: 16, paddingTop: 14, gap: 13 },
   loading: { marginTop: 24 },
   group: { gap: 8 },
+  hidden: { display: 'none' },
   groupLabel: { paddingHorizontal: 4 },
   picture: { alignSelf: 'center', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth },
   pageWrap: { alignItems: 'center' },

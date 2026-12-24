@@ -7,7 +7,7 @@ import type { Artifact } from '@/domain'
 import { useBackend, useConnectionFault, useConnectionState } from '@/state/ConnectionProvider'
 import { useAgentScopedRoute } from '@/state/agent-scope'
 import { useSelectedAgent } from '@/state/agents'
-import { artifactsNotInstalled, useArtifactActions, useArtifacts } from '@/state/artifacts'
+import { artifactsNotInstalled, supportsApps, useArtifactActions, useArtifacts } from '@/state/artifacts'
 import { useSessions } from '@/state/queries'
 import { useSidebar } from '@/state/sidebar'
 import { withAgent } from '@/ui/components/AgentGate'
@@ -18,11 +18,12 @@ import { Icon } from '@/ui/components/Icon'
 import { ScreenHeader, useHeaderInset } from '@/ui/components/ScreenHeader'
 import { Text } from '@/ui/components/Text'
 import {
-  ARTIFACT_FILTERS,
+  artifactFiltersFor,
   type ArtifactFilter,
-  describeOrigin,
-  formatBytes,
+  artifactRoute,
+  artifactRowDetail,
   groupArtifactsByDay,
+  isAppArtifact,
   matchesArtifactFilter
 } from '@/ui/artifacts'
 import { relativeTime } from '@/ui/format'
@@ -81,9 +82,10 @@ function ArtifactsScreen() {
 
   // Cast like `/theme` in Settings: the generated route table lags a new screen.
   // HTML opens as a rendered page in a sheet; everything else keeps the detail screen.
+  // An app opens in its runner (§8), which is a screen of its own.
   const open = (artifact: Artifact) => {
-    if (opensInSheet(artifact)) setPreview(artifact)
-    else router.push(`/artifacts/${artifact.id}` as never)
+    if (!isAppArtifact(artifact) && opensInSheet(artifact)) setPreview(artifact)
+    else router.push(artifactRoute(artifact, supportsApps(backend)) as never)
   }
 
   // From the sheet's info button: the sheet leaves and the detail screen
@@ -114,7 +116,7 @@ function ArtifactsScreen() {
         ) : null}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-          {ARTIFACT_FILTERS.map(option => {
+          {artifactFiltersFor(artifacts.data?.artifacts ?? []).map(option => {
             const selected = option.key === filter
 
             return (
@@ -245,13 +247,14 @@ function PictureTile({ artifact, size, onPress }: { artifact: Artifact; size: nu
   )
 }
 
-/** A non-picture: glyph tile, title, provenance, size and age. */
+/** A non-picture: glyph tile, title, provenance, size and age. An app's row says "App" and opens it. */
 function ArtifactRow({ artifact, onPress }: { artifact: Artifact; onPress: () => void }) {
   const theme = useTheme()
 
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={isAppArtifact(artifact) ? `Open the app ${artifact.title}` : undefined}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.color.bgSubtle }]}
     >
@@ -266,7 +269,7 @@ function ArtifactRow({ artifact, onPress }: { artifact: Artifact; onPress: () =>
           <Text variant="monoSmall">{relativeTime(artifact.updatedAt)}</Text>
         </View>
         <Text variant="secondary" numberOfLines={1}>
-          {`${describeOrigin(artifact)} · ${formatBytes(artifact.size)}${artifact.version > 1 ? ` · v${artifact.version}` : ''}${artifact.share ? ' · shared' : ''}`}
+          {artifactRowDetail(artifact)}
         </Text>
       </View>
     </Pressable>

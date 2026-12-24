@@ -116,6 +116,7 @@ const DEFAULT_TIMEOUT_MS = 30_000
 const PUSH_ROUTE = '/api/plugins/polyflow_agents_push/devices'
 const ARTIFACTS_ROUTE = '/api/plugins/polyflow_agents_push/artifacts'
 const PROJECTS_ROUTE = '/api/plugins/polyflow_agents_push/projects'
+const APPS_ROUTE = '/api/plugins/polyflow_agents_push/apps'
 
 /** How long the bytes of one artifact may take to arrive. Same ceiling as an upload. */
 const ARTIFACT_BYTES_TIMEOUT_MS = 120_000
@@ -545,6 +546,59 @@ export class HermesRest {
 
   deleteProject(id: string): Promise<void> {
     return this.request<void>(`${PROJECTS_ROUTE}/${encodeURIComponent(id)}`, { method: 'DELETE', timeoutMs: 15_000 })
+  }
+
+  // --- Apps ---------------------------------------------------------------
+  //
+  // The plugin's app routes (`host/polyflow_agents_push/apps.py`,
+  // `docs/artifacts.md` §8). An app belongs to a profile, which `withProfile`
+  // names as it does everywhere; under another profile the host answers 404.
+  // The manifest is returned unparsed: `domain/apps.ts` decides whether it
+  // is one.
+
+  /**
+   * One piece of an app route. `.` and `..` survive escaping and are folded
+   * away when the URL is read, so a piece that is one of them would name a
+   * different route than the one written here; they are refused instead.
+   */
+  private appSegment(value: string): string {
+    if (value === '' || value === '.' || value === '..') throw new Error('That is not a name the host will take.')
+
+    return encodeURIComponent(value)
+  }
+
+  app(id: string): Promise<unknown> {
+    return this.request<unknown>(`${APPS_ROUTE}/${this.appSegment(id)}`, { timeoutMs: 15_000 })
+  }
+
+  /** `?v=` for the same reason artifact bytes carry it: one URL, one set of bytes, for the HTTP cache under `fetch`. */
+  appFile(id: string, version: number, path: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
+    const encoded = path
+      .split('/')
+      .map(piece => this.appSegment(piece))
+      .join('/')
+
+    return this.requestBytes(`${APPS_ROUTE}/${this.appSegment(id)}/files/${encoded}?v=${encodeURIComponent(version)}`)
+  }
+
+  appDataKeys(id: string): Promise<{ keys: string[] }> {
+    return this.request<{ keys: string[] }>(`${APPS_ROUTE}/${this.appSegment(id)}/data`, { timeoutMs: 15_000 })
+  }
+
+  appData(id: string, key: string): Promise<{ value: unknown }> {
+    return this.request<{ value: unknown }>(`${APPS_ROUTE}/${this.appSegment(id)}/data/${this.appSegment(key)}`, { timeoutMs: 15_000 })
+  }
+
+  putAppData(id: string, key: string, value: unknown): Promise<void> {
+    return this.request<void>(`${APPS_ROUTE}/${this.appSegment(id)}/data/${this.appSegment(key)}`, {
+      method: 'PUT',
+      body: { value },
+      timeoutMs: 15_000
+    })
+  }
+
+  deleteAppData(id: string, key: string): Promise<void> {
+    return this.request<void>(`${APPS_ROUTE}/${this.appSegment(id)}/data/${this.appSegment(key)}`, { method: 'DELETE', timeoutMs: 15_000 })
   }
 
   transcribe(dataUrl: string, mimeType: string): Promise<AudioTranscriptionResponse> {

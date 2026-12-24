@@ -21,6 +21,7 @@ import {
 
 import {
   type AgentBackend,
+  type AppManifest,
   type ApprovalPolicy,
   type Artifact,
   type ArtifactBytes,
@@ -64,6 +65,7 @@ import {
   type SessionUpdate,
   type SkillSummary,
   type Unsubscribe,
+  parseAppManifest
 } from '@/domain'
 
 import { mapGatewayEvent, type MapContext, toEventRecord } from './event-map'
@@ -192,7 +194,9 @@ export const HERMES_CAPABILITIES: Capabilities = {
   push: { register: true },
   // Same plugin, same caveat. `share` is "links can be minted"; whether one
   // clears the host's auth gate is the host's call (`docs/artifacts.md` §5).
-  artifacts: { store: true, share: true },
+  // `apps` is a newer part of the plugin again: a host from before it never
+  // lists an artifact of kind `app`, so nothing ever asks it for one.
+  artifacts: { store: true, share: true, apps: true },
   // The plugin once more, and a newer part of it: a host whose plugin predates
   // projects answers 404 exactly as one without the plugin does.
   projects: true
@@ -1246,6 +1250,48 @@ export class HermesBackend implements AgentBackend {
     return this.rest.unshareArtifact(id)
   }
 
+  // --- Apps ---------------------------------------------------------------
+
+  async getApp(id: string): Promise<AppManifest> {
+    // The profile this backend speaks for is the one the host looked the app
+    // up under, so an app found here was built by this agent. No profile is
+    // Hermes's primary one.
+    const manifest = parseAppManifest(await this.rest.app(id), !this.config.profile || this.config.profile === 'default')
+
+    if (!manifest) throw new Error('The host described this app in a way this version of Polyflow Agents will not run.')
+
+    return manifest
+  }
+
+  readAppFile(id: string, version: number, path: string): Promise<ArtifactBytes> {
+    return this.rest.appFile(id, version, path)
+  }
+
+  async listAppDataKeys(id: string): Promise<string[]> {
+    const result = await this.rest.appDataKeys(id)
+
+    return Array.isArray(result?.keys) ? result.keys.filter(key => typeof key === 'string') : []
+  }
+
+  async getAppData(id: string, key: string): Promise<unknown> {
+    try {
+      return (await this.rest.appData(id, key)).value ?? null
+    } catch (error) {
+      // Nothing kept under the key is an answer, not a failure.
+      if (error instanceof HermesRestError && error.status === 404) return null
+
+      throw error
+    }
+  }
+
+  setAppData(id: string, key: string, value: unknown): Promise<void> {
+    return this.rest.putAppData(id, key, value)
+  }
+
+  deleteAppData(id: string, key: string): Promise<void> {
+    return this.rest.deleteAppData(id, key)
+  }
+
   // --- Projects -----------------------------------------------------------
 
   async listProjects(): Promise<Project[]> {
@@ -1270,7 +1316,7 @@ export class HermesBackend implements AgentBackend {
   }
 }
 
-const ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>(['image', 'video', 'audio', 'document', 'code', 'data', 'other'])
+const ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>(['image', 'video', 'audio', 'document', 'code', 'data', 'app', 'other'])
 
 /**
  * Coerce a row off the wire into the domain shape.

@@ -7,7 +7,8 @@ a person for: which model, which memory, which plugins, and the login.
 There are two agents in the one Hermes:
 
     private  the default profile. The local model, the store as its memory,
-             and no tool that runs or sends anything.
+             and no tool that runs or sends anything. It can build an app
+             for the phone, and save a file there.
     cloud    a profile that exists once a provider is connected. A cloud
              model with every tool; its shell and files are in the sandbox
              container, which cannot reach the store.
@@ -45,9 +46,14 @@ HERMES = "/opt/hermes/docker/entrypoint-dispatch.sh"
 USERNAME = "polyflow"
 MODEL_URL = os.environ.get("POLYFLOW_MODEL_URL", "http://model:8080/v1")
 STORE_URL = os.environ.get("POLYFLOW_STORE_URL", "http://store:1933")
-# What the private agent may do: read and write its memory, and ask. No shell,
-# no files, no browser, nothing that sends.
-TOOLSETS = ["memory", "clarify"]
+# The phone plugin's own toolset: building an app the phone runs, and saving a
+# file by its content. Both agents get it. Its tools only write into the
+# plugin's store in this container; they run nothing, read no file here and
+# open no connection, so they give the cloud agent no way to the store's key.
+APPS_TOOLSET = "apps"
+# What the private agent may do: read and write its memory, ask, and hand the
+# phone something it made. No shell, no files, no browser, nothing that sends.
+TOOLSETS = ["memory", "clarify", APPS_TOOLSET]
 # The phone, the watch and the desktop app all reach Hermes through `serve`,
 # which takes its tools from the "cli" row.
 PLATFORMS = ["cli"]
@@ -62,8 +68,12 @@ CLOUD_KEY = "POLYFLOW_CLOUD_KEY"
 # (browser_exec) runs the model's Python in THIS container, where the store's
 # key can be read, and Hermes has no switch for one tool of a toolset. The
 # cloud agent browses through computer use, on the sandbox's desktop.
+#
+# "apps" is the phone plugin's (see APPS_TOOLSET). It is how this agent's work
+# reaches the phone at all: the files it writes are in the sandbox, where the
+# plugin cannot read them.
 CLOUD_TOOLSETS = ["terminal", "file", "code_execution", "computer_use", "web", "skills", "todo",
-                  "memory", "session_search", "clarify"]
+                  "memory", "session_search", "clarify", APPS_TOOLSET]
 # Shell and file tools run here, not in this container.
 SANDBOX = """# Never the screen or the browser in this container: beside the shell, or not at all.
 bot_desktop:

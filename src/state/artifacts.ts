@@ -9,17 +9,23 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { AgentBackend, Artifact, ArtifactKind, ArtifactPage, ArtifactShare, ArtifactVersion, SessionId } from '@/domain'
+import type { AgentBackend, AppManifest, Artifact, ArtifactKind, ArtifactPage, ArtifactShare, ArtifactVersion, SessionId } from '@/domain'
 
 /** Every artifact query for one agent — what a mutation invalidates. */
 export const artifactsRootKey = (scope: string) => ['agent', scope, 'artifacts'] as const
 export const artifactsKey = (scope: string, sessionId = '', kind = '') => ['agent', scope, 'artifacts', 'list', sessionId, kind] as const
 export const artifactKey = (scope: string, id: string) => ['agent', scope, 'artifacts', 'one', id] as const
+export const appKey = (scope: string, id: string) => ['agent', scope, 'artifacts', 'app', id] as const
 export const artifactVersionsKey = (scope: string, id: string) => ['agent', scope, 'artifacts', 'versions', id] as const
 
 /** Whether this backend keeps artifacts at all — the screen and the sidebar row hang off it. */
 export function supportsArtifacts(backend: AgentBackend | null): boolean {
   return backend?.capabilities.artifacts.store === true
+}
+
+/** Whether this backend can run the apps an agent builds — the runner's route hangs off it. */
+export function supportsApps(backend: AgentBackend | null): boolean {
+  return backend?.capabilities.artifacts.apps === true
 }
 
 /**
@@ -161,4 +167,23 @@ export function useArtifactActions(scope: string, backend: AgentBackend | null) 
   })
 
   return { rename, remove, share, unshare }
+}
+
+/**
+ * An app's manifest: what it is made of and what it asks for.
+ *
+ * Under the artifacts root, so the same invalidation that follows an
+ * agent's `app_update` (the artifacts push) refetches it. Never served
+ * stale: an app is opened to be run, and running last week's files because
+ * they were in memory is the one wrong answer.
+ */
+export function useApp(scope: string, backend: AgentBackend | null, id: string) {
+  return useQuery<AppManifest>({
+    queryKey: appKey(scope, id),
+    enabled: supportsApps(backend) && id.length > 0,
+    queryFn: () => backend!.getApp(id),
+    staleTime: 0,
+    gcTime: 0,
+    retry: (count, error) => !artifactsNotInstalled(error) && count < 1
+  })
 }

@@ -11,6 +11,7 @@ import { File } from 'expo-file-system'
 
 import {
   type AgentBackend,
+  type AppManifest,
   type ApprovalPolicy,
   type Artifact,
   type ArtifactBytes,
@@ -48,6 +49,7 @@ import {
   type Unsubscribe,
 } from '@/domain'
 
+import { APP_QUESTION_MARK, DEMO_APP_ID, demoAppFile, demoAppManifest } from './demo-app'
 import { DEMO_IMAGE_PNG_BASE64 } from './demo-image'
 import { createMockProjects, type MockProjects } from './projects'
 
@@ -66,7 +68,8 @@ export const MOCK_CAPABILITIES: Capabilities = {
   push: { register: false },
   // Kept in memory, so the Artifacts screen has something to draw and every
   // action on it — share, delete, the picture coming back — can be exercised.
-  artifacts: { store: true, share: true },
+  // One small app among them (`demo-app.ts`), so the runner can be seen too.
+  artifacts: { store: true, share: true, apps: true },
   // In memory too, so home opens onto a project the way it does on a real host.
   projects: true
 }
@@ -206,6 +209,8 @@ export class MockBackend implements AgentBackend {
   /** Bytes by id; an earlier version's under `<id>@<version>` (`versionKey`). */
   private readonly artifactBytes = new Map<string, Uint8Array>()
   private artifactVersions: Map<string, ArtifactVersion[]> | null = null
+  /** What each app has kept, by app id and then key. JSON text, as a host would hold it. */
+  private readonly appData = new Map<string, Map<string, string>>()
   private readonly projects: MockProjects
   private models: ModelOption[] = [
     { id: 'sonnet-4.5', provider: 'anthropic', selected: true },
@@ -331,7 +336,9 @@ export class MockBackend implements AgentBackend {
       session.messageCount += 1
     }
 
-    void this.runTurn(id)
+    // A question from an app gets a sentence, not the scripted turn.
+    if (text.startsWith(APP_QUESTION_MARK)) void this.runAppTurn(id, text)
+    else void this.runTurn(id)
 
     // The mock has no host to rename anything, so it answers with the names the
     // caller already knows. That is enough for the transcript-cache path to be
@@ -891,6 +898,63 @@ export class MockBackend implements AgentBackend {
     artifact.share = null
   }
 
+  // --- Apps ---------------------------------------------------------------
+
+  /** The demo app, while its artifact is still there: deleting the artifact deletes the app. */
+  private async demoApp(id: string): Promise<AppManifest> {
+    const artifact = await this.getArtifact(id)
+
+    if (id !== DEMO_APP_ID || artifact.kind !== 'app') throw new Error('No such app.')
+
+    return { ...demoAppManifest(Date.now()), createdAt: artifact.createdAt, updatedAt: artifact.updatedAt }
+  }
+
+  async getApp(id: string): Promise<AppManifest> {
+    await tick(120)
+
+    return this.demoApp(id)
+  }
+
+  async readAppFile(id: string, _version: number, path: string): Promise<ArtifactBytes> {
+    await tick(60)
+    await this.demoApp(id)
+
+    const bytes = demoAppFile(path)
+
+    if (!bytes) throw new Error('No such file in this app.')
+
+    return { bytes, mimeType: 'application/octet-stream' }
+  }
+
+  async listAppDataKeys(id: string): Promise<string[]> {
+    await this.demoApp(id)
+
+    return [...(this.appData.get(id)?.keys() ?? [])].sort()
+  }
+
+  async getAppData(id: string, key: string): Promise<unknown> {
+    await tick(40)
+    await this.demoApp(id)
+
+    const text = this.appData.get(id)?.get(key)
+
+    return text === undefined ? null : JSON.parse(text)
+  }
+
+  async setAppData(id: string, key: string, value: unknown): Promise<void> {
+    await this.demoApp(id)
+
+    const kept = this.appData.get(id) ?? new Map<string, string>()
+
+    kept.set(key, JSON.stringify(value))
+    this.appData.set(id, kept)
+  }
+
+  async deleteAppData(id: string, key: string): Promise<void> {
+    await this.demoApp(id)
+    this.appData.get(id)?.delete(key)
+  }
+
   // --- Projects -----------------------------------------------------------
 
   async listProjects(): Promise<Project[]> {
@@ -923,6 +987,26 @@ export class MockBackend implements AgentBackend {
 
   private stopped(id: SessionId): boolean {
     return this.cancelled.has(id)
+  }
+
+  /** A turn for an app's question: a short answer, streamed, and nothing that needs a person. */
+  private async runAppTurn(id: SessionId, text: string): Promise<void> {
+    this.emit(id, { kind: 'turn_started' })
+    await tick(500)
+    if (this.stopped(id)) return
+
+    const number = /number (-?\d+)/.exec(text)?.[1]
+    const reply = number
+      ? `${number} is ${Number(number) % 2 === 0 ? 'even' : 'odd'}, and the demo agent has nothing cleverer to say about it.`
+      : 'The demo agent only has one thing to say to an app, and this is it.'
+
+    for (const token of reply.match(/\S+\s*/g) ?? []) {
+      this.emit(id, { kind: 'agent_message_chunk', text: token })
+      await tick(40)
+      if (this.stopped(id)) return
+    }
+
+    this.emit(id, { kind: 'turn_complete', stopReason: 'end_turn' })
   }
 
   /** The scripted turn: think → stream → tool → approval → settle. */
@@ -1187,6 +1271,26 @@ function seedArtifacts(now: number, store: Map<string, Uint8Array>): Artifact[] 
       version: 1,
       share: null,
       bytes: bytesFromBase64(DEMO_IMAGE_PNG_BASE64)
+    },
+    {
+      // An app is listed as an artifact whose bytes are its manifest, the way
+      // the host files one (`docs/artifacts.md` §8.2).
+      id: DEMO_APP_ID,
+      name: 'Tally.app.json',
+      title: 'Tally',
+      titleCustom: true,
+      kind: 'app',
+      mimeType: 'application/vnd.polyflow.app+json',
+      size: 0,
+      sessionId: 'ses-proxmox',
+      origin: 'agent',
+      tool: 'app_create',
+      sourcePath: null,
+      createdAt: now - 26 * MINUTE,
+      updatedAt: now - 26 * MINUTE,
+      version: 1,
+      share: null,
+      bytes: bytesFromText(JSON.stringify(demoAppManifest(now)))
     }
   ]
 

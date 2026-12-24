@@ -126,7 +126,7 @@ class Agent(unittest.TestCase):
         self.assertIn("  provider: openviking\n", text)
         tools = text[text.index("platform_toolsets:"):]
         self.assertEqual(re.findall(r"^  (\w+):$", tools, re.M), ["cli"])
-        self.assertEqual(re.findall(r"^    - (\w+)$", tools, re.M), ["memory", "clarify"])
+        self.assertEqual(re.findall(r"^    - (\w+)$", tools, re.M), ["memory", "clarify", "apps"])
         # The store's key goes in the environment file, never in this one.
         self.assertEqual(re.findall(r"api_key: (\S+)", text), ["none"])
 
@@ -150,6 +150,28 @@ class Agent(unittest.TestCase):
             self.assertNotIn(local, tools)
         self.assertIn("computer_use", tools)
         self.assertIn("bot_desktop:\n  placement: terminal\n", text)
+
+    def test_both_agents_can_build_apps_and_the_cloud_agent_gained_nothing_else(self) -> None:
+        # The plugin's tools carry content rather than a path, which is the
+        # only way either agent's work reaches the phone: the cloud agent's
+        # files are in the sandbox and the private agent has no file tools.
+        for text in (start.config_yaml("m"), self.cloud()):
+            tools = re.findall(r"^    - (\w+)$", text[text.index("platform_toolsets:"):], re.M)
+            self.assertEqual(tools.count("apps"), 1)
+        self.assertEqual(
+            start.CLOUD_TOOLSETS,
+            ["terminal", "file", "code_execution", "computer_use", "web", "skills", "todo", "memory", "session_search", "clarify", "apps"],
+        )
+
+    def test_the_apps_tools_only_write_into_the_plugins_store(self) -> None:
+        # What lets the cloud agent have them: the module that holds the tools
+        # reaches for nothing that runs a command, opens a connection or reads
+        # the knowledge store. `push` is the plugin's own notifier.
+        source = (HERE.parent / "polyflow_agents_push" / "tools.py").read_text()
+        imports = re.findall(r"^(?:import|from) (\S+)", source, re.M)
+        self.assertEqual(sorted(set(imports)), [".", "__future__", "base64", "binascii", "json", "logging", "typing"])
+        for reach in ("subprocess", "urllib", "socket", "openviking", "os.environ", "open("):
+            self.assertNotIn(reach, source)
 
     def test_the_cloud_agent_knows_nothing_of_the_store(self) -> None:
         for text in (self.cloud(), self.cloud("https://llm.example.com/v1")):

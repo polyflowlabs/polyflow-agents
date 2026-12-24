@@ -141,7 +141,9 @@ export function useArtifactFile(backend: AgentBackend | null, artifact: Artifact
 export function useArtifactThumbnail(backend: AgentBackend | null, artifact: Artifact | null | undefined) {
   return useQuery<string>({
     queryKey: ['artifact-thumbnail', artifact?.id ?? '', artifact?.version ?? 0],
-    enabled: Boolean(backend && artifact),
+    // An app has none: its bytes are a manifest, and the host says so with a
+    // 404. Not asking saves the request; the tile draws the app's glyph.
+    enabled: Boolean(backend && artifact) && artifact?.kind !== 'app',
     queryFn: () => ensureArtifactFile(artifact!, () => backend!.readArtifactThumbnail(artifact!.id, artifact!.version), 'thumbnail'),
     staleTime: Infinity,
     gcTime: 60 * 60 * 1000,
