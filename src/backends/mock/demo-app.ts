@@ -4,8 +4,10 @@
  * Small, but it uses every part of the bridge — stored values, a question to
  * the agent, the theme, close — and asks for one outside domain, so the
  * runner, the permission sheet and the policy can all be seen without a
- * host. Kept apart from the backend, and free of anything native, so the
- * tests can hold it to the same rules a real app is held to.
+ * host. It is built on the UI runtime the phone puts beside every app
+ * (§8.7), so the look the agent's apps are meant to have can be seen too.
+ * Kept apart from the backend, and free of anything native, so the tests can
+ * hold it to the same rules a real app is held to.
  */
 
 import { sha256 } from 'js-sha256'
@@ -20,85 +22,86 @@ const INDEX_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Tally</title>
+<link rel="stylesheet" href="polyflow-ui.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-  <h1>Tally</h1>
-  <p class="hint">A count the host keeps for you, so it is here on every device.</p>
-  <div class="count" id="count" aria-live="polite">–</div>
-  <div class="row">
-    <button id="minus" aria-label="One fewer">−</button>
-    <button id="plus" aria-label="One more">+</button>
-  </div>
-  <button id="ask" class="wide">Ask the agent about this number</button>
-  <p id="answer" class="answer"></p>
-  <button id="weather" class="wide quiet">Try an outside address</button>
-  <p id="outside" class="answer"></p>
-  <button id="close" class="wide quiet">Close</button>
-</main>
+<div id="root"></div>
+<script src="polyflow-ui.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
 `
 
-const STYLE_CSS = `:root { color-scheme: light dark; --bg: #fafafa; --fg: #111827; --muted: #6b7280; --card: #ffffff; --line: #e5e7eb; --accent: #4f46e5; }
-:root[data-theme="dark"] { --bg: #0b0f19; --fg: #f3f4f6; --muted: #9ca3af; --card: #151b2b; --line: #263043; --accent: #818cf8; }
-* { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); }
-main { max-width: 420px; margin: 0 auto; padding: 28px 20px 40px; display: flex; flex-direction: column; gap: 14px; }
-h1 { margin: 0; font-size: 24px; }
-.hint { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.4; }
-.count { font-size: 96px; font-weight: 700; text-align: center; padding: 12px 0; font-variant-numeric: tabular-nums; }
-.row { display: flex; gap: 12px; }
-button { flex: 1; min-height: 56px; font-size: 26px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
-button:active { opacity: 0.6; }
-.wide { font-size: 16px; background: var(--accent); color: #ffffff; border-color: transparent; }
-.quiet { background: transparent; color: var(--muted); border-color: var(--line); }
-.answer { margin: 0; min-height: 20px; color: var(--muted); font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
+// Only what the runtime has no component for: the number itself. Colours come
+// from the runtime's variables, so the page follows the phone's theme.
+const STYLE_CSS = `.count { font-size: 96px; font-weight: 700; line-height: 1.1; text-align: center; padding: 8px 0; font-variant-numeric: tabular-nums; color: var(--fontColor); }
+.answer { margin: 0; min-height: 20px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; color: var(--fontColorSecondary); }
 `
 
-const APP_JS = `(function () {
-  var count = 0;
-  var shown = document.getElementById('count');
-  var answer = document.getElementById('answer');
-  var outside = document.getElementById('outside');
+// Written the way the agent is told to write one (`app_ui_reference`): no
+// build step, the `html` tagged template in place of JSX, and the count kept
+// on the host by `PolyflowApp.useStored`.
+const APP_JS = `const { Button, Card, Pill, Switch } = PolyflowUI;
 
-  function draw() { shown.textContent = String(count); }
-  function save() { polyflow.storage.set('count', count).catch(function (error) { answer.textContent = error.message; }); }
+function App() {
+  const [count, setCount, ready] = PolyflowApp.useStored('count', 0);
+  const [big, setBig] = PolyflowApp.useStored('big-steps', false);
+  const [answer, setAnswer] = React.useState('');
+  const [outside, setOutside] = React.useState('');
+  const toast = PolyflowApp.useToast();
+  const theme = PolyflowApp.useTheme();
+  const step = big ? 10 : 1;
 
-  polyflow.app.info().then(function (info) {
-    document.documentElement.setAttribute('data-theme', info.theme);
-  });
-
-  polyflow.storage.get('count').then(function (value) {
-    count = typeof value === 'number' ? value : 0;
-    draw();
-  }, function (error) { shown.textContent = '?'; answer.textContent = error.message; });
-
-  document.getElementById('plus').onclick = function () { count += 1; draw(); save(); };
-  document.getElementById('minus').onclick = function () { count -= 1; draw(); save(); };
-
-  document.getElementById('ask').onclick = function () {
-    answer.textContent = 'Asking…';
+  function ask() {
+    setAnswer('Asking…');
     polyflow.ask('In one short sentence, say something interesting about the number ' + count + '.').then(
-      function (text) { answer.textContent = text; },
-      function (error) { answer.textContent = error.message; }
+      text => setAnswer(text),
+      error => setAnswer(error.message)
     );
-  };
+  }
 
-  document.getElementById('weather').onclick = function () {
-    outside.textContent = 'Fetching…';
+  function weather() {
+    setOutside('Fetching…');
     fetch('https://api.open-meteo.com/v1/forecast?latitude=51.5&longitude=-0.12&current=temperature_2m')
-      .then(function (response) { return response.json(); })
+      .then(response => response.json())
       .then(
-        function (data) { outside.textContent = 'London is ' + data.current.temperature_2m + '°C. You allowed api.open-meteo.com.'; },
-        function () { outside.textContent = 'Blocked or unreachable. The app may only reach an address you allowed.'; }
+        data => setOutside('London is ' + data.current.temperature_2m + '°C. You allowed api.open-meteo.com.'),
+        () => setOutside('Blocked or unreachable. The app may only reach an address you allowed.')
       );
-  };
+  }
 
-  document.getElementById('close').onclick = function () { polyflow.close(); };
-})();
+  return html\`
+    <main class="pf-page">
+      <div class="pf-row">
+        <div class="pf-title pf-grow">Tally</div>
+        <\${Pill} variant=\${theme === 'dark' ? 'secondary' : 'primary'}>\${theme}<//>
+      </div>
+      <p class="pf-muted">A count the host keeps for you, so it is here on every device.</p>
+
+      <\${Card} className="" gap=\${12}>
+        <div class="count" id="count" aria-live="polite">\${ready ? count : '–'}</div>
+        <div class="pf-row">
+          <\${Button} className="pf-grow" aria-label="Fewer" onPress=\${() => setCount(count - step)}>−\${step}<//>
+          <\${Button} className="pf-grow" variant="primary" aria-label="More" onPress=\${() => setCount(count + step)}>+\${step}<//>
+        </div>
+        <\${Switch} isSelected=\${big} onChange=\${setBig}>Count in tens<//>
+      <//>
+
+      <\${Button} variant="secondary" onPress=\${ask}>Ask the agent about this number<//>
+      <p class="answer" id="answer">\${answer}</p>
+
+      <\${Button} onPress=\${weather}>Try an outside address<//>
+      <p class="answer" id="outside">\${outside}</p>
+
+      <div class="pf-row">
+        <\${Button} className="pf-grow" variant="transparent" onPress=\${() => { setCount(0); toast({ title: 'Back to zero', variant: 'success' }); }}>Reset<//>
+        <\${Button} className="pf-grow" variant="transparent" onPress=\${() => polyflow.close()}>Close<//>
+      </div>
+    </main>\`;
+}
+
+PolyflowApp.mount(App);
 `
 
 /** The demo app's files, by path. */

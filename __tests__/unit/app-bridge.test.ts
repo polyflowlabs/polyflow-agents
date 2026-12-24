@@ -13,6 +13,7 @@ import {
   askPrompt,
   createBridgeLimiter,
   createFloodGate,
+  lookScript,
   MAX_ASK_CHARS,
   MAX_ASKS_PER_OPEN,
   MAX_BRIDGE_MESSAGE_CHARS,
@@ -314,6 +315,85 @@ describe('the page\'s half of the bridge', () => {
 
     listeners.gesturestart({ preventDefault: () => prevented++ })
     expect(prevented).toBe(1)
+  })
+
+  /** As much of a document as the look needs: an element with attributes, a style and events. */
+  function lookPage() {
+    const attributes: Record<string, string> = {}
+    const style: Record<string, string> & { setProperty?: (name: string, value: string) => void } = {}
+    const events: string[] = []
+
+    Object.defineProperty(style, 'setProperty', { value: (name: string, value: string) => void (style[name] = value) })
+
+    const document = {
+      readyState: 'complete',
+      documentElement: { setAttribute: (name: string, value: string) => void (attributes[name] = value), style },
+      head: { appendChild: () => undefined },
+      querySelectorAll: () => [],
+      createElement: () => ({}),
+      addEventListener: () => undefined,
+      dispatchEvent: (event: { type: string }) => events.push(event.type)
+    }
+    class Event {
+      constructor(public type: string) {}
+    }
+    const window: Record<string, unknown> = { ReactNativeWebView: { postMessage: () => undefined } }
+    const context = vm.createContext({ window, navigator: {}, document, Event, Promise, JSON, Object, Error, String, Number })
+
+    vm.runInContext(APP_BRIDGE_SCRIPT, context)
+
+    return { attributes, style, events, run: (script: string) => vm.runInContext(script, context) }
+  }
+
+  it('tells the page the phone\'s theme and the edges to keep clear, and says when they change', () => {
+    const { attributes, style, events, run } = lookPage()
+
+    run(lookScript({ theme: 'dark', bottom: 34, left: 0, right: 0 }))
+
+    expect(attributes['data-theme']).toBe('dark')
+    expect(style.colorScheme).toBe('dark')
+    expect(style).toMatchObject({ '--polyflow-safe-top': '0px', '--polyflow-safe-right': '0px', '--polyflow-safe-bottom': '34px', '--polyflow-safe-left': '0px' })
+    expect(events).toEqual(['polyflowlook'])
+
+    run(lookScript({ theme: 'light', bottom: 0 }))
+
+    expect(attributes['data-theme']).toBe('light')
+    expect(style['--polyflow-safe-bottom']).toBe('0px')
+    expect(events).toHaveLength(2)
+  })
+
+  it('carries nothing in the look but two words and four whole numbers', () => {
+    const script = lookScript({ theme: '");alert(1);("' as never, top: Number.NaN, right: -5, bottom: 1e9, left: 12.6 })
+
+    expect(script).toBe('(function(){try{window.__polyflowLook&&window.__polyflowLook({"theme":"light","top":0,"right":0,"bottom":500,"left":13})}catch(e){}})();true;')
+    expect(lookScript({ theme: 'dark', bottom: '34' as never })).toContain('{"theme":"dark","top":0,"right":0,"bottom":0,"left":0}')
+  })
+
+  it('takes a look the page itself made up for no more than a look', () => {
+    // `__polyflowLook` is on the page, so the page can call it. It can set
+    // its own theme and its own padding, which it could do anyway.
+    const { attributes, style, run } = lookPage()
+
+    run('window.__polyflowLook({ theme: "javascript:alert(1)", bottom: "1px;background:url(https://example.com)", left: -1, right: 9999 })')
+
+    expect(attributes['data-theme']).toBeUndefined()
+    expect(Object.keys(style)).toEqual([])
+  })
+
+  it('keeps a look it was told before there was a document to write on', () => {
+    const window: Record<string, unknown> = { ReactNativeWebView: { postMessage: () => undefined } }
+    const context = vm.createContext({ window, navigator: {}, Promise, JSON, Object, Error, String, Number })
+
+    vm.runInContext(APP_BRIDGE_SCRIPT, context)
+    expect(() => vm.runInContext(lookScript({ theme: 'dark', bottom: 20 }), context)).not.toThrow()
+
+    const attributes: Record<string, string> = {}
+
+    context.document = { documentElement: { setAttribute: (name: string, value: string) => void (attributes[name] = value), style: { setProperty: () => undefined } } }
+    // What the UI runtime does when its script loads: asks for the look again.
+    vm.runInContext('window.__polyflowLook()', context)
+
+    expect(attributes['data-theme']).toBe('dark')
   })
 
   it('posts each call in the shape the phone reads', () => {

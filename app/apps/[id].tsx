@@ -6,7 +6,7 @@ import type { WebView as WebViewClass, WebViewMessageEvent, WebViewNavigation, W
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes'
 
 import { askAgentOnce, isAskError } from '@/apps/ask'
-import { APP_BRIDGE_SCRIPT, askPrompt, createBridgeLimiter, createFloodGate, parseBridgeMessage, replyScript, type BridgeCall } from '@/apps/bridge'
+import { APP_BRIDGE_SCRIPT, askPrompt, createBridgeLimiter, createFloodGate, lookScript, parseBridgeMessage, replyScript, type BridgeCall } from '@/apps/bridge'
 import { buildAppCsp } from '@/apps/csp'
 import { requestableDomains } from '@/apps/domains'
 import { effectiveDomains, grantFor, undecidedDomains } from '@/apps/grants'
@@ -404,6 +404,19 @@ function AppScreen() {
     [rules, manifest, opening, answer, stop]
   )
 
+  // How the phone looks, for the page to follow: its theme, and the edges
+  // under the phone's own furniture. The bar above the web view has the top,
+  // so the page is told only of the other three. Sent with the bridge before
+  // the page's first byte, and again here whenever either changes.
+  const look = useMemo(
+    () => lookScript({ theme: theme.dark ? 'dark' : 'light', top: 0, right: insets.right, bottom: insets.bottom, left: insets.left }),
+    [theme.dark, insets.right, insets.bottom, insets.left]
+  )
+
+  useEffect(() => {
+    web.current?.injectJavaScript(look)
+  }, [look])
+
   const reload = () => {
     setSheet(null)
     setPutOff(false)
@@ -480,7 +493,7 @@ function AppScreen() {
             onLoadStart={event => watch(event.nativeEvent)}
             onOpenWindow={event => judge({ url: event.nativeEvent.targetUrl })}
             onMessage={onMessage}
-            injectedJavaScriptBeforeContentLoaded={APP_BRIDGE_SCRIPT}
+            injectedJavaScriptBeforeContentLoaded={APP_BRIDGE_SCRIPT + look}
             injectedJavaScriptBeforeContentLoadedForMainFrameOnly
             // The folder of this run, and on iOS nothing beside it.
             allowingReadAccessToURL={running.run.rootUri}
