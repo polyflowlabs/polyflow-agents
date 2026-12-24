@@ -40,6 +40,11 @@ describe('shouldPersistQuery', () => {
     expect(shouldPersistQuery(query(['agent', 'greg', 'transcript', 'abc']))).toBe(true)
   })
 
+  it('keeps the project list, which is what says home is a conversation at all', () => {
+    expect(shouldPersistQuery(query(['agent', 'greg', 'projects']))).toBe(true)
+    expect(shouldPersistQuery(query(['agent', 'greg', 'projects'], 'error'))).toBe(false)
+  })
+
   it('drops search results', () => {
     // Keyed by query string, so persisting them accumulates one entry per
     // thing ever typed, and none of them is what anyone sees on launch.

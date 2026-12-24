@@ -1,12 +1,13 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { router } from 'expo-router'
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 
-import type { ModelOption, ModelSwitch } from '@/domain'
+import { cleanProjectName, MAX_PROJECT_NAME_LENGTH, type ModelOption, type ModelSwitch, type Project } from '@/domain'
 import { type RecentPhotos, recentPhotos } from '@/platform/recent-photos'
 import { useBackend } from '@/state/ConnectionProvider'
 import { useAgents, useSelectAgent, useSelectedAgentOrNull } from '@/state/agents'
+import { useProjectActions, useProjectSelection, useProjectsState } from '@/state/projects'
 import { useSheet, type SheetRequest } from '@/state/sheet'
 
 import { useTheme } from '../ThemeProvider'
@@ -34,6 +35,8 @@ export function AppSheet() {
       {request?.kind === 'model' ? <ModelSheet request={request} onDone={close} /> : null}
       {request?.kind === 'add-to-chat' ? <AddToChatSheet request={request} onDone={close} /> : null}
       {request?.kind === 'agent' ? <AgentSheet onDone={close} /> : null}
+      {request?.kind === 'project' ? <ProjectSheet request={request} onDone={close} /> : null}
+      {request?.kind === 'new-project' ? <NewProjectSheet onDone={close} /> : null}
     </Sheet>
   )
 }
@@ -44,6 +47,8 @@ function titleFor(request: SheetRequest | null): string {
   if (request?.kind === 'model') return request.sessionId ? 'Model for this chat' : 'Model for new session'
   if (request?.kind === 'add-to-chat') return 'Add to chat'
   if (request?.kind === 'agent') return 'Agents'
+  if (request?.kind === 'project') return 'Project'
+  if (request?.kind === 'new-project') return 'New project'
 
   return ''
 }
@@ -196,6 +201,277 @@ function AgentSheet({ onDone }: { onDone: () => void }) {
 }
 
 /**
+ * What can be done to one project (§7.21).
+ *
+ * Three things, and each is offered only where it applies: the default
+ * project keeps its name and cannot be deleted, and a project with nothing
+ * said in it has no conversation to start over. Neither "fresh" nor "delete"
+ * touches the session — it stays in History — and both say so, because the
+ * words alone read as losing it.
+ */
+function ProjectSheet({ request, onDone }: { request: Extract<SheetRequest, { kind: 'project' }>; onDone: () => void }) {
+  const theme = useTheme()
+  const backend = useBackend()
+  const agent = useSelectedAgentOrNull()
+  const scope = agent?.scope ?? ''
+  const { projects } = useProjectsState(scope, backend)
+  const { update, remove } = useProjectActions(scope, backend)
+  const select = useProjectSelection(state => state.select)
+  const [renaming, setRenaming] = useState(false)
+
+  const project = projects.find(candidate => candidate.id === request.projectId) ?? null
+  const fallback = projects.find(candidate => candidate.isDefault) ?? null
+  const gone = project === null
+
+  // Deleted from another device, or the host stopped having projects, while
+  // this was open: there is nothing left for the sheet to be about.
+  useEffect(() => {
+    if (gone) onDone()
+  }, [gone, onDone])
+
+  if (!project) return null
+
+  const busy = update.isPending || remove.isPending
+  const failure = update.error ?? remove.error
+
+  const confirmDelete = () =>
+    Alert.alert(`Delete ${project.name}?`, 'The project is removed from every device. Its conversation stays in History.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        // The promise rather than `mutate`'s own callback: taking the project
+        // out of the list closes this sheet (above), and a callback handed to
+        // `mutate` is dropped once its component is gone.
+        onPress: () =>
+          void remove
+            .mutateAsync(project.id)
+            .then(() => {
+              if (agent && fallback) select(agent.id, fallback.id)
+
+              onDone()
+            })
+            // Shown by `failure` above; nothing else to do with it.
+            .catch(() => undefined)
+      }
+    ])
+
+  return (
+    <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+      <Text variant="rowLabelStrong" numberOfLines={2}>
+        {project.name}
+      </Text>
+
+      {failure ? (
+        <Text variant="secondary" color={theme.color.error700}>
+          {String((failure as Error).message)}
+        </Text>
+      ) : null}
+
+      {project.isDefault ? (
+        <Text variant="secondary">Every agent has this project. It keeps its name and cannot be deleted.</Text>
+      ) : renaming ? (
+        <ProjectNameField
+          initial={project.name}
+          action="Save"
+          busy={update.isPending}
+          onSubmit={name => {
+            if (name === project.name) {
+              setRenaming(false)
+
+              return
+            }
+
+            update.mutate({ id: project.id, patch: { name } }, { onSuccess: () => setRenaming(false) })
+          }}
+        />
+      ) : (
+        <SheetOption icon="pen" label="Rename" disabled={busy} onPress={() => setRenaming(true)} />
+      )}
+
+      {/* The header's one action slot is this sheet's on home, so what the
+          conversation produced is reached from here instead. */}
+      {project.sessionId && backend?.capabilities.artifacts.store ? (
+        <SheetOption
+          icon="box-archive"
+          label="Artifacts from this conversation"
+          disabled={busy}
+          onPress={() => {
+            const session = project.sessionId
+
+            onDone()
+            router.push({ pathname: '/artifacts', params: { session } } as never)
+          }}
+        />
+      ) : null}
+
+      {project.sessionId ? (
+        <SheetOption
+          icon="plus"
+          label="Start a fresh conversation"
+          detail="The current one stays in History."
+          disabled={busy}
+          onPress={() => update.mutate({ id: project.id, patch: { sessionId: null } }, { onSuccess: () => onDone() })}
+        />
+      ) : null}
+
+      {project.isDefault ? null : (
+        <SheetOption
+          icon="trash"
+          label="Delete project"
+          detail="Its conversation stays in History."
+          destructive
+          disabled={busy}
+          onPress={confirmDelete}
+        />
+      )}
+    </ScrollView>
+  )
+}
+
+/**
+ * Name a project, and land in it.
+ *
+ * Selected and opened on save rather than left in the list: a project made
+ * here is one you are about to talk in, and home is where that happens.
+ */
+function NewProjectSheet({ onDone }: { onDone: () => void }) {
+  const theme = useTheme()
+  const backend = useBackend()
+  const agent = useSelectedAgentOrNull()
+  const { create } = useProjectActions(agent?.scope ?? '', backend)
+  const select = useProjectSelection(state => state.select)
+
+  return (
+    <View style={styles.body}>
+      <Text variant="secondary">A project keeps one ongoing conversation under a name of its own.</Text>
+
+      {create.error ? (
+        <Text variant="secondary" color={theme.color.error700}>
+          {String((create.error as Error).message)}
+        </Text>
+      ) : null}
+
+      <ProjectNameField
+        initial=""
+        action="Create"
+        busy={create.isPending}
+        onSubmit={name =>
+          create.mutate(name, {
+            onSuccess: (project: Project) => {
+              if (agent) select(agent.id, project.id)
+
+              onDone()
+              router.navigate('/')
+            }
+          })
+        }
+      />
+    </View>
+  )
+}
+
+/**
+ * One line for a project's name, and the button that commits it.
+ *
+ * The button is quiet until there is a name the host would accept, so the
+ * rules — something, and not more than sixty characters — never have to be
+ * reported back as an error.
+ */
+function ProjectNameField({
+  initial,
+  action,
+  busy,
+  onSubmit
+}: {
+  initial: string
+  action: string
+  busy: boolean
+  onSubmit: (name: string) => void
+}) {
+  const theme = useTheme()
+  const [draft, setDraft] = useState(initial)
+  const name = cleanProjectName(draft)
+  const ready = name !== null && !busy
+
+  const submit = () => {
+    if (name !== null && !busy) onSubmit(name)
+  }
+
+  return (
+    <View style={styles.nameField}>
+      <TextInput
+        value={draft}
+        onChangeText={setDraft}
+        onSubmitEditing={submit}
+        returnKeyType="done"
+        autoFocus
+        selectTextOnFocus
+        maxLength={MAX_PROJECT_NAME_LENGTH}
+        placeholder="Project name"
+        placeholderTextColor={theme.color.gray400}
+        accessibilityLabel="Project name"
+        style={[
+          styles.nameInput,
+          { borderColor: theme.color.border, backgroundColor: theme.color.bgSubtle, color: theme.color.gray900, fontFamily: theme.font.body }
+        ]}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !ready, busy }}
+        disabled={!ready}
+        onPress={submit}
+        style={[styles.done, { borderColor: theme.color.border, borderRadius: theme.radius.row }]}
+      >
+        <Text variant="rowLabelStrong" color={ready ? theme.color.secondaryDeep : theme.color.gray400}>
+          {action}
+        </Text>
+      </Pressable>
+    </View>
+  )
+}
+
+/** A row in a sheet that does something: a tile, a label, and one line of consequence if it has any. */
+function SheetOption({
+  icon,
+  label,
+  detail,
+  destructive,
+  disabled,
+  onPress
+}: {
+  icon: string
+  label: string
+  detail?: string
+  destructive?: boolean
+  disabled?: boolean
+  onPress: () => void
+}) {
+  const theme = useTheme()
+  const tint = disabled ? theme.color.gray400 : destructive ? theme.color.error700 : theme.color.secondary
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: Boolean(disabled) }}
+      disabled={disabled}
+      onPress={onPress}
+      style={styles.option}
+    >
+      <View style={[styles.tile, { backgroundColor: destructive ? theme.color.bgSubtle : theme.color.secondaryTint }]}>
+        <Icon name={icon} size={15} color={tint} />
+      </View>
+      <View style={styles.rowLabel}>
+        <Text variant="rowLabel" {...(destructive && !disabled ? { color: theme.color.error700 } : {})}>
+          {label}
+        </Text>
+        {detail ? <Text variant="secondary">{detail}</Text> : null}
+      </View>
+    </Pressable>
+  )
+}
+
+/**
  * What can be attached to the next message.
  *
  * A row of the library's newest photos first, because the photo you want is
@@ -307,5 +583,7 @@ const styles = StyleSheet.create({
   addTile: { alignItems: 'center', justifyContent: 'center' },
   hint: { paddingHorizontal: 2 },
   tile: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  rowLabel: { flex: 1, minWidth: 0 }
+  rowLabel: { flex: 1, minWidth: 0 },
+  nameField: { gap: 10 },
+  nameInput: { minHeight: 46, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 }
 })

@@ -44,6 +44,15 @@ export type SheetRequest =
    * taken at open time would go stale the moment discovery reconciled.
    */
   | { kind: 'agent' }
+  /**
+   * What can be done to one project (§7.21).
+   *
+   * Carries the id and nothing else, for the reason `agent` carries nothing:
+   * the sheet reads the list itself, so a rename shows in its own heading.
+   */
+  | { kind: 'project'; projectId: string }
+  /** Name a new project. It is created, selected and opened on save. */
+  | { kind: 'new-project' }
 
 interface SheetState {
   request: SheetRequest | null

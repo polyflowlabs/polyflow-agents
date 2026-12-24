@@ -98,6 +98,7 @@ def _sibling(name: str) -> Any:
 devices = _sibling("devices")
 push = _sibling("push")
 artifacts = _sibling("artifacts")
+projects = _sibling("projects")
 thumbnails = _sibling("thumbnails")
 charm_bridge = _sibling("charm.bridge")
 charm_gate = _sibling("charm.gate")
@@ -491,6 +492,83 @@ async def open_share(token: str, download: bool = False) -> FileResponse:
         raise HTTPException(status_code=404, detail="no such share")
 
     return _serve(row, download=download)
+
+
+# ---------------------------------------------------------------------------
+# Projects — a name and one ongoing conversation each (`projects.py`).
+#
+# Kept on the host so every device opens onto the same ones. Each list belongs
+# to a profile, named the way every other request names it: `?profile=`, left
+# out for the default profile. A body may name it instead. A project only
+# points at a session; nothing here creates or deletes one.
+# ---------------------------------------------------------------------------
+
+
+def _project_profile(query: str | None, body: Dict[str, Any] | None = None) -> str:
+    """Which profile's projects a request is about. The body's word wins over the query's."""
+    chosen = body.get("profile") if body is not None and "profile" in body else query
+
+    try:
+        return projects.normalize_profile(chosen)
+    except projects.ProjectError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@router.get("/projects")
+async def list_projects(profile: str | None = None) -> Dict[str, Any]:
+    """General first, then most recently changed."""
+    return {"projects": projects.list_projects(_project_profile(profile))}
+
+
+@router.post("/projects")
+async def create_project(body: dict, profile: str | None = None) -> Dict[str, Any]:
+    """`{name, profile?}`. Names need not be unique; ids are."""
+    scope = _project_profile(profile, body)
+
+    try:
+        return {"ok": True, "project": projects.create(scope, body.get("name"))}
+    except projects.ProjectError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@router.patch("/projects/{project_id}")
+async def update_project(project_id: str, body: dict, profile: str | None = None) -> Dict[str, Any]:
+    """Any of `{name, sessionId}`; a null `sessionId` starts the project's conversation over."""
+    scope = _project_profile(profile, body)
+
+    if "name" not in body and "sessionId" not in body:
+        raise HTTPException(status_code=400, detail="name or sessionId is required")
+
+    try:
+        row = projects.update(
+            scope,
+            project_id,
+            **({"name": body["name"]} if "name" in body else {}),
+            **({"session_id": body["sessionId"]} if "sessionId" in body else {}),
+        )
+    except projects.ProjectError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="project not found")
+
+    return {"ok": True, "project": row}
+
+
+@router.delete("/projects/{project_id}")
+async def delete_project(project_id: str, profile: str | None = None) -> Dict[str, Any]:
+    """Forget the project. Its conversation stays where it was."""
+    scope = _project_profile(profile)
+
+    try:
+        removed = projects.delete(scope, project_id)
+    except projects.ProjectError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+    if not removed:
+        raise HTTPException(status_code=404, detail="project not found")
+
+    return {"ok": True}
 
 
 # ── Charm (docs/charm.md) ────────────────────────────────────────────────────

@@ -605,7 +605,8 @@ Identical information architecture on both platforms; only the chrome differs.
 sizes, spacing and touch targets. This section covers **behaviour and API
 backing**; it deliberately does not duplicate the tokens.
 
-Home is **New session** (§7.18). Navigation is a **slide-out sidebar** (§7.17),
+Home is the current **project's conversation** where the host keeps projects
+(§7.21), and **New session** (§7.18) everywhere else. Navigation is a **slide-out sidebar** (§7.17),
 opened from the hamburger at the top-left of home, Sessions, Settings and chat —
 the four screens you move *between* rather than *into*. Everything else is a
 sub-screen reached by a back chevron.
@@ -631,6 +632,7 @@ sub-screen reached by a back chevron.
 | 7.18 | New session | home | `/api/sessions` (on first send) |
 | 7.19 | Artifacts | top-level / sub | `/api/plugins/polyflow_agents_push/artifacts` — see [artifacts.md](artifacts.md) |
 | 7.20 | Scheduled | top-level | `/api/cron/jobs`, `/api/cron/jobs/{id}/runs`, `/api/cron/delivery-targets` |
+| 7.21 | Projects | home / sidebar / sheet | `/api/plugins/polyflow_agents_push/projects` |
 
 ### 7.1 Sessions
 
@@ -915,6 +917,11 @@ deliberately does not try to be the sessions list: recency grouping, the blocked
 strip and search all stay on the Sessions screen (§7.1, §7.7), one row away. A
 drawer that reimplements the list ends up a worse list.
 
+Where the agent has projects (§7.21) the drawer carries those instead: the
+project list in place of New session and the recents, a **New project** row
+under it, and the Sessions row reads **History**. Without projects it is
+exactly the drawer described above.
+
 Mounted once beside the router rather than inside a screen, so one instance
 serves every screen, and navigating to a top-level destination uses `navigate`
 rather than `push` — the drawer returns to a screen already on the stack instead
@@ -998,6 +1005,55 @@ on it; a thirty-second stale time is the backstop.
 jobs' newest outputs above its prompt; the sheet shows it as *Reads from*. That
 is the host's only chaining primitive — jobs are time-based, there is no
 trigger-on-completion — and it is the seed of a workflow view.
+
+### 7.21 Projects
+
+A project is a name and **one ongoing conversation** — one Hermes session
+behind it. Where the host keeps projects the app opens onto the current
+project's conversation rather than an empty composer, and every session that is
+not a project's current one is reached from the Sessions screen, which is then
+titled **History**. Every agent has a project called **General**; it keeps its
+name and cannot be deleted, so there is always somewhere to land.
+
+**The list is the host's; the selection is the phone's.** Projects live in the
+plugin (`host/polyflow_agents_push/projects.py`, a JSON file beside the device
+registry, one list per profile) so every device sees the same ones. Which
+project you are *on* is kept on the device, per agent: two phones on one host
+may be looking at different projects, and switching agents shows that agent's.
+A stored pick that no longer exists falls back to General.
+
+**Absent, not disabled, and never an error.** `capabilities.projects` says the
+backend kind has them; a Hermes host without the plugin, or with one from
+before projects, answers 404 to the list. The rule is in one function
+(`projectsAvailability`): projects are drawn when the capability is there *and*
+the list has been read. In every other case — including while the first read is
+in flight — home is §7.18, the drawer is §7.17 and Sessions is called Sessions,
+with nothing said about it. A list read earlier keeps being drawn while the
+host is unreachable, and is dropped the moment the host says it has none. The
+list is persisted with the session list, so a cold start opens on the project
+rather than on New session and then changing its mind.
+
+**Home is the conversation, in place.** `ChatView` is the chat screen's body as
+a component; `/chat/[id]` is a route around it and home is the other caller,
+keyed by session so a different project is a different mount. With no session
+yet, home is §7.18's empty state under the project's name: the first message
+creates the session exactly as before, the project is pointed at it
+(`updateProject`), and the message goes through the same inbox — with no
+navigation, because home has just become that conversation. If the project
+could not be pointed at the session, the session is opened at `/chat/:id` as
+§7.18 would have, so the message is not lost.
+
+**Letting go of a conversation never deletes it.** "Start a fresh
+conversation" sets the project's session to none; deleting a project forgets
+the project. Both leave the session in History. A project whose session is gone
+from the host lets go of it by itself: a load reports
+`SessionTranscript.missing` — only when the host has no transcript, no record
+*and* refuses to resume the id, since a session created a moment ago has no
+transcript either — and home falls back to the empty state.
+
+The project sheet (rename, start fresh, delete, and the conversation's
+artifacts) opens from the header's one action slot, which on `/chat/[id]` is
+the artifacts button.
 
 
 ## 8. Design system

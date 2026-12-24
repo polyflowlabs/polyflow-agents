@@ -7,7 +7,7 @@ import {
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import type { SessionSummary } from '@/domain'
+import type { Project, SessionSummary } from '@/domain'
 
 import { relativeTime } from '../format'
 import { useTheme } from '../ThemeProvider'
@@ -48,6 +48,11 @@ export function useSidebarWidth(): number {
  * "New session" navigates home rather than creating anything: home *is* the new
  * session, and it holds off creating one until there is a message to send.
  *
+ * On a host that keeps projects (§7.21) those two give way to the projects
+ * themselves: home is the current project's conversation, so "starting a
+ * session" is picking a project, and a recent session is a row in History.
+ * Without projects the drawer is exactly what is described above.
+ *
  * Mounted once *below* the router by `SidebarShell`, which slides the page off
  * it — so there is no `visible` here. It is on screen the whole time; whether
  * you can see it is a question about where the page is.
@@ -59,6 +64,7 @@ export function Sidebar({
   paired,
   supportsArtifacts,
   supportsScheduled,
+  projects = null,
   onOpenSession,
   onNavigate,
   onDismiss
@@ -81,6 +87,17 @@ export function Sidebar({
   supportsArtifacts: boolean
   /** Whether the agent has a scheduler (§7.20); absent, not disabled, without one. */
   supportsScheduled: boolean
+  /**
+   * The agent's projects, or null where there are none to show — a backend
+   * without them, a host without the plugin, a list not read yet. Null is the
+   * drawer as it was before projects, not an empty Projects section.
+   */
+  projects?: {
+    items: Project[]
+    currentId: string | null
+    onSelect: (id: string) => void
+    onCreate: () => void
+  } | null
   onOpenSession: (id: string) => void
   onNavigate: (path: SidebarPath) => void
   onDismiss: () => void
@@ -113,20 +130,24 @@ export function Sidebar({
         </View>
 
         <View style={styles.top}>
-          <NavRow
-            icon="plus"
-            label="New session"
-            accent
-            disabled={!paired}
-            selected={activePath === '/'}
-            onPress={() => {
-              onDismiss()
-              onNavigate('/')
-            }}
-          />
+          {projects ? null : (
+            <NavRow
+              icon="plus"
+              label="New session"
+              accent
+              disabled={!paired}
+              selected={activePath === '/'}
+              onPress={() => {
+                onDismiss()
+                onNavigate('/')
+              }}
+            />
+          )}
           <NavRow
             icon="comments"
-            label="Sessions"
+            // The same screen either way. With projects it is where the
+            // conversations that are not a project's current one are kept.
+            label={projects ? 'History' : 'Sessions'}
             disabled={!paired}
             selected={activePath === '/sessions'}
             onPress={() => {
@@ -168,28 +189,62 @@ export function Sidebar({
 
         <Divider />
 
-        <ScrollView contentContainerStyle={styles.recents}>
-          <Text variant="sectionHeader" style={styles.recentsLabel}>
-            Recent
-          </Text>
-
-          {!paired || recents.length === 0 ? (
-            <Text variant="secondary" style={styles.recentsLabel}>
-              {!paired ? '—' : loading ? 'Loading…' : 'No sessions yet.'}
+        {projects ? (
+          <ScrollView contentContainerStyle={styles.recents}>
+            <Text variant="sectionHeader" style={styles.recentsLabel}>
+              Projects
             </Text>
-          ) : (
-            recents.map(session => (
-              <RecentRow
-                key={session.id}
-                session={session}
+
+            {projects.items.map(project => (
+              <ProjectRow
+                key={project.id}
+                project={project}
+                current={project.id === projects.currentId}
+                // Tinted only over home: elsewhere the row for the screen you
+                // are on is the selected one, and the tick still says which
+                // project home will open.
+                selected={project.id === projects.currentId && activePath === '/'}
                 onPress={() => {
                   onDismiss()
-                  onOpenSession(session.id)
+                  projects.onSelect(project.id)
                 }}
               />
-            ))
-          )}
-        </ScrollView>
+            ))}
+
+            <NavRow
+              icon="plus"
+              label="New project"
+              accent
+              onPress={() => {
+                onDismiss()
+                projects.onCreate()
+              }}
+            />
+          </ScrollView>
+        ) : (
+          <ScrollView contentContainerStyle={styles.recents}>
+            <Text variant="sectionHeader" style={styles.recentsLabel}>
+              Recent
+            </Text>
+
+            {!paired || recents.length === 0 ? (
+              <Text variant="secondary" style={styles.recentsLabel}>
+                {!paired ? '—' : loading ? 'Loading…' : 'No sessions yet.'}
+              </Text>
+            ) : (
+              recents.map(session => (
+                <RecentRow
+                  key={session.id}
+                  session={session}
+                  onPress={() => {
+                    onDismiss()
+                    onOpenSession(session.id)
+                  }}
+                />
+              ))
+            )}
+          </ScrollView>
+        )}
 
         <Divider />
 
@@ -259,6 +314,46 @@ function NavRow({
       <Text variant="rowLabelStrong" numberOfLines={1} color={tint} style={styles.navLabel}>
         {label}
       </Text>
+    </Pressable>
+  )
+}
+
+/**
+ * One project. A full-height row, unlike a recent session's: these are the
+ * drawer's main destinations now, not a shortcut list under them.
+ */
+function ProjectRow({
+  project,
+  current,
+  selected,
+  onPress
+}: {
+  project: Project
+  current: boolean
+  selected: boolean
+  onPress: () => void
+}) {
+  const theme = useTheme()
+  const tint = selected ? theme.color.secondaryDeep : theme.color.gray800
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: current }}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.navRow,
+        {
+          borderRadius: theme.radius.row,
+          backgroundColor: selected ? theme.color.secondaryTint : pressed ? theme.color.bgSubtle : 'transparent'
+        }
+      ]}
+    >
+      <Text variant="rowLabelStrong" numberOfLines={1} color={tint} style={styles.navLabel}>
+        {project.name}
+      </Text>
+
+      {current ? <Icon name="check" size={13} color={theme.color.secondary} /> : null}
     </Pressable>
   )
 }

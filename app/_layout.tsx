@@ -21,9 +21,11 @@ import { useAgents, useSelectedAgentOrNull, useSelectedServerOrNull } from '@/st
 import { useNotificationRouting } from '@/state/notification-routing'
 import { useNotificationTap } from '@/state/notification-tap'
 import { visibleSessionFromPath } from '@/state/notification-presentation'
+import { useCurrentProject, useProjectSelection, useProjectsState } from '@/state/projects'
 import { useSessions } from '@/state/queries'
 import { useSessionListSync } from '@/state/session-list-sync'
 import { restoreQueryCache, startPersistingQueryCache } from '@/state/query-cache-persistence'
+import { useSheet } from '@/state/sheet'
 import { useSidebar } from '@/state/sidebar'
 import { AppSheet } from '@/ui/components/AppSheet'
 import { Sidebar } from '@/ui/components/Sidebar'
@@ -99,6 +101,15 @@ export default function RootLayout() {
   useEffect(() => {
     void hydrate()
   }, [hydrate])
+
+  // Which project each agent was last on. Not part of the splash gate: until
+  // it has been read home shows what it showed before projects, for the few
+  // milliseconds that takes, and a read that never returns costs nothing else.
+  const hydrateProjectSelection = useProjectSelection(state => state.hydrate)
+
+  useEffect(() => {
+    void hydrateProjectSelection()
+  }, [hydrateProjectSelection])
 
   /**
    * Where you land when the registry empties.
@@ -298,6 +309,14 @@ function AppSidebar() {
   // it to refetch — see the hook for what did not show up as a result.
   useSessionListSync(agent?.scope ?? '', backend)
 
+  // Null wherever there are no projects to draw, which is what leaves the
+  // drawer exactly as it was without them (§7.21).
+  const projects = useProjectsState(agent?.scope ?? '', backend)
+  const current = useCurrentProject(agent?.id ?? '', projects.projects)
+  const selectProject = useProjectSelection(state => state.select)
+  const openSheet = useSheet(state => state.open)
+  const showProjects = Boolean(agent) && projects.availability === 'available' && current !== null
+
   return (
     <Sidebar
       sessions={sessions.data ?? []}
@@ -309,6 +328,20 @@ function AppSidebar() {
       paired={Boolean(agent)}
       supportsArtifacts={backend?.capabilities.artifacts.store === true}
       supportsScheduled={backend?.capabilities.extras.cron === true}
+      projects={
+        showProjects && agent
+          ? {
+              items: projects.projects,
+              currentId: current?.id ?? null,
+              onSelect: id => {
+                selectProject(agent.id, id)
+                // Home is the current project, so selecting one is going there.
+                router.navigate('/')
+              },
+              onCreate: () => openSheet({ kind: 'new-project' })
+            }
+          : null
+      }
       onOpenSession={id => router.push(`/chat/${id}`)}
       // `navigate` returns to a top-level destination already on the stack
       // instead of stacking a second copy of it behind the drawer.
@@ -337,9 +370,16 @@ function NotificationRouting() {
   // held by the chat screen: this component outlives every screen, and a
   // session id that was never cleared on unmount would silence that chat for
   // the rest of the launch.
+  //
+  // Home is a chat too, when the current project has a conversation (§7.21):
+  // the path says nothing about which, so that one is read from the project.
+  const projects = useProjectsState(agent?.scope ?? '', backend)
+  const project = useCurrentProject(agent?.id ?? '', projects.projects)
+  const homeSession = projects.availability === 'available' ? (project?.sessionId ?? null) : null
+
   useEffect(() => {
-    setVisibleSession(visibleSessionFromPath(pathname))
-  }, [pathname])
+    setVisibleSession(visibleSessionFromPath(pathname) ?? (pathname === '/' ? homeSession : null))
+  }, [pathname, homeSession])
 
   // Route notification taps to the right session
   useNotificationRouting()

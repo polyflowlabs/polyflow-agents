@@ -264,6 +264,15 @@ export interface SessionTranscript {
   pendingApproval: PermissionRequest | null
   /** A question still blocking this session, recovered on load. Same reason. */
   pendingClarify: ClarifyRequest | null
+  /**
+   * The host answered, and knows no session by this id.
+   *
+   * Not an error: a load still resolves, with nothing in it. Set only when
+   * the backend is sure — an empty transcript is also what a session created
+   * a moment ago looks like — so a caller may act on it, as a project does by
+   * letting go of a conversation that is no longer there.
+   */
+  missing?: boolean
 }
 
 /**
@@ -638,4 +647,22 @@ export interface ArtifactUpload {
 export interface ArtifactBytes {
   bytes: Uint8Array
   mimeType: string
+}
+
+/**
+ * A name and one ongoing conversation (§7.21).
+ *
+ * Kept by the host rather than the phone, so every device opens onto the same
+ * ones. It points at a session and owns nothing about it: letting go of the
+ * session, or deleting the project, leaves the conversation in History.
+ */
+export interface Project {
+  id: string
+  name: string
+  /** The conversation so far, or null until the first message starts one. */
+  sessionId: SessionId | null
+  /** Milliseconds, like every other time in the domain. */
+  updatedAt: number
+  /** The one every agent has. It cannot be renamed or deleted. */
+  isDefault: boolean
 }

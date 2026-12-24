@@ -35,6 +35,15 @@ export interface Capabilities {
    * outsider is the host's auth gate's decision, which the screen says.
    */
   artifacts: { store: boolean; share: boolean }
+  /**
+   * Whether this backend *kind* keeps projects (§7.21).
+   *
+   * Structural like `push.register`: true of a Hermes host once the plugin is
+   * installed. One without it — or with a plugin from before projects —
+   * answers 404 to the list, and the app is then exactly what it was before
+   * projects existed. See `projectsAvailability`.
+   */
+  projects: boolean
 }
 
 /** Everything off — the floor a backend builds up from. */
@@ -46,7 +55,8 @@ export const NO_CAPABILITIES: Capabilities = {
   logs: { events: false },
   media: { images: false, audioIn: false, audioOut: false },
   push: { register: false },
-  artifacts: { store: false, share: false }
+  artifacts: { store: false, share: false },
+  projects: false
 }
 
 /**

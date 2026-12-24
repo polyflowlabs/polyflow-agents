@@ -24,6 +24,10 @@ check cannot, each of which was a real failure mode rather than a hypothetical:
 5. **Thumbnails render with whatever this machine has**, and 404 cleanly with
    what it lacks — never a 500. Pillow, `pdftoppm` and a Chromium are each
    probed rather than assumed.
+6. **Projects round-trip, per profile.** General exists without being made and
+   cannot be renamed or deleted, a project's session is set and cleared, the
+   list comes back in the order the app draws it, and a profile that is not a
+   profile name is refused rather than filed.
 
 Run against a temporary HERMES_HOME so it never touches a real registry:
 
@@ -160,11 +164,14 @@ def main() -> int:
 
         check_artifacts(module, client, base, Path(tmp))
 
+        check_projects(module, client, base, Path(tmp))
+
         check_standalone_send(Path(tmp))
 
     print(
         "Plugin API check passed: standalone import resolves, registration round-trips to disk, "
-        "artifacts capture, serve, share and delete, and cron delivery honours the host contract."
+        "artifacts capture, serve, share and delete, projects round-trip per profile, "
+        "and cron delivery honours the host contract."
     )
 
     return 0
@@ -742,6 +749,209 @@ def check_artifacts(module, client, base: str, home: Path) -> None:
     if client.get(f"{base}/artifacts").json()["total"] != 4:
         fail("a terminal call should not have been captured")
 
+
+
+def check_projects(module, client, base: str, home: Path) -> None:
+    """Projects: General by default, CRUD, order, per-profile lists, limits."""
+    projects = module.projects
+    url = f"{base}/projects"
+
+    first = client.get(url)
+
+    if first.status_code != 200:
+        fail(f"listing projects failed: {first.status_code} {first.text}")
+
+    rows = first.json()["projects"]
+
+    if [row["id"] for row in rows] != ["general"] or rows[0]["name"] != "General" or rows[0]["sessionId"] is not None:
+        fail(f"a fresh host should list exactly the General project, got {rows!r}")
+    if rows[0]["profile"] != "":
+        fail(f"the default profile is the empty label, got {rows[0]['profile']!r}")
+
+    store = home / "polyflow_agents_push" / "projects.json"
+
+    if not store.exists():
+        fail("listing created General but wrote no projects file")
+    if store.stat().st_mode & 0o777 != 0o600:
+        fail(f"projects.json should be 0600, is {oct(store.stat().st_mode & 0o777)}")
+
+    # Listing again must not make a second General.
+    if len(client.get(url).json()["projects"]) != 1:
+        fail("General was created twice")
+
+    # Names: trimmed, control characters dropped, 1 to 60 long.
+    for bad in ({}, {"name": ""}, {"name": "   "}, {"name": "\n\t"}, {"name": 7}, {"name": "x" * 61}):
+        answer = client.post(url, json=bad)
+
+        if answer.status_code != 400:
+            fail(f"a project named {bad!r} should be refused with 400, got {answer.status_code}")
+
+    made = client.post(url, json={"name": "  Kitchen\x00 remodel\n "})
+
+    if made.status_code != 200 or made.json().get("ok") is not True:
+        fail(f"creating a project failed: {made.status_code} {made.text}")
+
+    kitchen = made.json()["project"]
+
+    if kitchen["name"] != "Kitchen remodel":
+        fail(f"the name should be trimmed and stripped of control characters, got {kitchen['name']!r}")
+    if not kitchen["id"].startswith("p-") or len(kitchen["id"]) != 10 or kitchen["sessionId"] is not None:
+        fail(f"a new project should have a p-<8 hex> id and no session, got {kitchen!r}")
+    longest = client.post(url, json={"name": "x" * 60})
+
+    if longest.status_code != 200:
+        fail("a 60-character name is allowed")
+
+    # Duplicates are allowed; the id is what tells them apart.
+    twin = client.post(url, json={"name": "Kitchen remodel"}).json()["project"]
+
+    if twin["id"] == kitchen["id"]:
+        fail("two projects were given one id")
+
+    # Order: General first, then most recently changed. Timestamps are whole
+    # seconds, so the stored rows are aged by hand rather than slept past.
+    def age(project_id: str, updated_at: int) -> None:
+        data = json.loads(store.read_text())
+
+        for row in data["projects"]:
+            if row["id"] == project_id and row["profile"] == "":
+                row["updatedAt"] = updated_at
+
+        store.write_text(json.dumps(data))
+
+    age("general", 1)
+    age(longest.json()["project"]["id"], 50)
+    age(kitchen["id"], 100)
+    age(twin["id"], 200)
+
+    order = [row["id"] for row in client.get(url).json()["projects"]]
+
+    if order[0] != "general" or order.index(twin["id"]) > order.index(kitchen["id"]):
+        fail(f"projects should list General first and then newest change first, got {order!r}")
+
+    # Rename moves a project to the front of the rest, and says when.
+    renamed = client.patch(f"{url}/{kitchen['id']}", json={"name": " Bathroom "})
+
+    if renamed.status_code != 200 or renamed.json()["project"]["name"] != "Bathroom":
+        fail(f"rename failed: {renamed.status_code} {renamed.text}")
+    if renamed.json()["project"]["updatedAt"] <= 100:
+        fail("a rename should move updatedAt")
+    if client.get(url).json()["projects"][1]["id"] != kitchen["id"]:
+        fail("the project just renamed should list straight after General")
+    if client.patch(f"{url}/{kitchen['id']}", json={"name": ""}).status_code != 400:
+        fail("renaming to nothing should be a 400")
+    if client.patch(f"{url}/{kitchen['id']}", json={}).status_code != 400:
+        fail("a patch that changes nothing should be a 400")
+    if client.patch(f"{url}/p-00000000", json={"name": "x"}).status_code != 404:
+        fail("patching a project that does not exist should 404")
+
+    # The session: set, kept through a rename, cleared.
+    age(kitchen["id"], 100)
+    pointed = client.patch(f"{url}/{kitchen['id']}", json={"sessionId": SESSION})
+
+    if pointed.status_code != 200 or pointed.json()["project"]["sessionId"] != SESSION:
+        fail(f"setting a project's session failed: {pointed.status_code} {pointed.text}")
+    if pointed.json()["project"]["updatedAt"] <= 100:
+        fail("a new session should move updatedAt")
+
+    # The same session again is not a change.
+    age(kitchen["id"], 100)
+
+    if client.patch(f"{url}/{kitchen['id']}", json={"sessionId": SESSION}).json()["project"]["updatedAt"] != 100:
+        fail("setting the session a project already has should not move updatedAt")
+    if client.patch(f"{url}/{kitchen['id']}", json={"name": "Bath"}).json()["project"]["sessionId"] != SESSION:
+        fail("a rename dropped the project's session")
+    if client.patch(f"{url}/{kitchen['id']}", json={"sessionId": 5}).status_code != 400:
+        fail("a sessionId that is not a string or null should be a 400")
+
+    cleared = client.patch(f"{url}/{kitchen['id']}", json={"sessionId": None})
+
+    if cleared.status_code != 200 or cleared.json()["project"]["sessionId"] is not None:
+        fail(f"clearing a project's session failed: {cleared.status_code} {cleared.text}")
+
+    # General takes a session like any other, and nothing else about it moves.
+    general = client.patch(f"{url}/general", json={"sessionId": SESSION})
+
+    if general.status_code != 200 or general.json()["project"]["sessionId"] != SESSION:
+        fail(f"General should take a session: {general.status_code} {general.text}")
+    if client.patch(f"{url}/general", json={"name": "Renamed"}).status_code != 403:
+        fail("renaming General should be refused")
+    if client.delete(f"{url}/general").status_code != 403:
+        fail("deleting General should be refused")
+
+    listed = client.get(url).json()["projects"][0]
+
+    if listed["id"] != "general" or listed["name"] != "General" or listed["sessionId"] != SESSION:
+        fail(f"General should be unchanged but for its session, got {listed!r}")
+
+    # Delete forgets the project and nothing else.
+    if client.delete(f"{url}/{twin['id']}").json() != {"ok": True}:
+        fail("delete did not report success")
+    if client.delete(f"{url}/{twin['id']}").status_code != 404:
+        fail("deleting a project twice should 404 the second time")
+    if twin["id"] in [row["id"] for row in client.get(url).json()["projects"]]:
+        fail("a deleted project is still listed")
+
+    # Profiles: each has its own list and its own General; `default` is the
+    # empty label; anything that is not a profile name is refused.
+    greg = client.get(url, params={"profile": "greg"}).json()["projects"]
+
+    if [row["id"] for row in greg] != ["general"] or greg[0]["profile"] != "greg" or greg[0]["sessionId"] is not None:
+        fail(f"another profile should start with its own empty General, got {greg!r}")
+
+    theirs = client.post(url, json={"name": "Theirs", "profile": "greg"}).json()["project"]
+
+    if theirs["profile"] != "greg":
+        fail("a profile named in the body should be the one the project is filed under")
+    if theirs["id"] in [row["id"] for row in client.get(url).json()["projects"]]:
+        fail("one profile's project showed up in another's list")
+    if client.patch(f"{url}/{theirs['id']}", json={"name": "x"}).status_code != 404:
+        fail("a project should not be reachable from another profile")
+    if client.patch(f"{url}/{theirs['id']}", json={"name": "Ours"}, params={"profile": "greg"}).status_code != 200:
+        fail("the query's profile should select the project to patch")
+    if client.patch(f"{url}/{theirs['id']}", json={"name": "Mine", "profile": "greg"}).status_code != 200:
+        fail("the body's profile should select the project to patch")
+    if client.delete(f"{url}/{theirs['id']}").status_code != 404:
+        fail("a project should not be deletable from another profile")
+    if client.delete(f"{url}/{theirs['id']}", params={"profile": "greg"}).status_code != 200:
+        fail("deleting under the right profile should work")
+    if len(client.get(url, params={"profile": "default"}).json()["projects"]) != len(client.get(url).json()["projects"]):
+        fail("`default` and no profile should be the same list")
+
+    for bad in ("Greg", "../etc", "a b", "-lead", "x" * 65):
+        if client.get(url, params={"profile": bad}).status_code != 400:
+            fail(f"profile {bad!r} should be refused with 400 on list")
+        if client.post(url, json={"name": "x", "profile": bad}).status_code != 400:
+            fail(f"profile {bad!r} should be refused with 400 on create")
+        if client.patch(f"{url}/general", json={"sessionId": None}, params={"profile": bad}).status_code != 400:
+            fail(f"profile {bad!r} should be refused with 400 on patch")
+        if client.delete(f"{url}/p-00000000", params={"profile": bad}).status_code != 400:
+            fail(f"profile {bad!r} should be refused with 400 on delete")
+
+    if client.post(url, json={"name": "x", "profile": 3}).status_code != 400:
+        fail("a profile that is not a string should be a 400")
+
+    # The limit is per profile and counts General.
+    have = len(client.get(url, params={"profile": "full"}).json()["projects"])
+
+    for index in range(projects.MAX_PER_PROFILE - have):
+        if client.post(url, json={"name": f"Project {index}", "profile": "full"}).status_code != 200:
+            fail(f"project {index} of a profile under its limit was refused")
+
+    over = client.post(url, json={"name": "One too many", "profile": "full"})
+
+    if over.status_code != 409 or "50" not in over.text:
+        fail(f"the project past the limit should be refused clearly, got {over.status_code} {over.text}")
+    if len(client.get(url, params={"profile": "full"}).json()["projects"]) != projects.MAX_PER_PROFILE:
+        fail("a refused project was stored anyway")
+    if client.post(url, json={"name": "Still room here"}).status_code != 200:
+        fail("one profile reaching its limit should not close another's")
+
+    # A store someone damaged reads as empty rather than taking the route down.
+    store.write_text("{not json")
+
+    if [row["id"] for row in client.get(url).json()["projects"]] != ["general"]:
+        fail("an unreadable store should list General alone")
 
 
 def check_standalone_send(home: Path) -> None:
