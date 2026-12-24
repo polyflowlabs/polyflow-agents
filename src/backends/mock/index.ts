@@ -37,6 +37,7 @@ import {
   type NewSessionOptions,
   type Observable,
   type PermissionOutcome,
+  type Project,
   type SessionId,
   type SessionQuery,
   type SessionSearchHit,
@@ -48,6 +49,7 @@ import {
 } from '@/domain'
 
 import { DEMO_IMAGE_PNG_BASE64 } from './demo-image'
+import { createMockProjects, type MockProjects } from './projects'
 
 export const MOCK_CAPABILITIES: Capabilities = {
   sessions: { search: true, rename: true, pin: true },
@@ -64,7 +66,9 @@ export const MOCK_CAPABILITIES: Capabilities = {
   push: { register: false },
   // Kept in memory, so the Artifacts screen has something to draw and every
   // action on it — share, delete, the picture coming back — can be exercised.
-  artifacts: { store: true, share: true }
+  artifacts: { store: true, share: true },
+  // In memory too, so home opens onto a project the way it does on a real host.
+  projects: true
 }
 
 const MINUTE = 60_000
@@ -202,6 +206,7 @@ export class MockBackend implements AgentBackend {
   /** Bytes by id; an earlier version's under `<id>@<version>` (`versionKey`). */
   private readonly artifactBytes = new Map<string, Uint8Array>()
   private artifactVersions: Map<string, ArtifactVersion[]> | null = null
+  private readonly projects: MockProjects
   private models: ModelOption[] = [
     { id: 'sonnet-4.5', provider: 'anthropic', selected: true },
     { id: 'opus-4.5', provider: 'anthropic', selected: false },
@@ -212,6 +217,7 @@ export class MockBackend implements AgentBackend {
   /** Set false to skip the approval beat — used by the empty-agent fixture. */
   constructor(private readonly options: { withApproval?: boolean; seed?: boolean } = {}) {
     this.sessions = options.seed === false ? [] : seedSessions(Date.now())
+    this.projects = createMockProjects({ seed: options.seed !== false, exampleSessionId: this.sessions[1]?.id ?? null })
   }
 
   get connectionState(): Observable<ConnectionState> {
@@ -269,7 +275,11 @@ export class MockBackend implements AgentBackend {
     await tick(90)
     const session = this.sessions.find(row => row.id === id)
 
-    if (!session) throw new Error(`No such session: ${id}`)
+    // Not a failure: the host answered, and has nothing by that id. Said this
+    // way so a project pointing here can let go of it (see `SessionTranscript`).
+    if (!session) {
+      return { sessionId: id, title: '', model: null, entries: [], usage: null, pendingApproval: null, pendingClarify: null, missing: true }
+    }
 
     return session.transcript
   }
@@ -879,6 +889,26 @@ export class MockBackend implements AgentBackend {
     const artifact = await this.getArtifact(id)
 
     artifact.share = null
+  }
+
+  // --- Projects -----------------------------------------------------------
+
+  async listProjects(): Promise<Project[]> {
+    await tick(60)
+
+    return this.projects.list()
+  }
+
+  async createProject(name: string): Promise<Project> {
+    return this.projects.create(name)
+  }
+
+  async updateProject(id: string, patch: { name?: string; sessionId?: SessionId | null }): Promise<Project> {
+    return this.projects.update(id, patch)
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    this.projects.remove(id)
   }
 
   private emit(id: SessionId, update: SessionUpdate): void {

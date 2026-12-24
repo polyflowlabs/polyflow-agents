@@ -32,6 +32,7 @@ import type {
   NewSessionOptions,
   PermissionOutcome,
   PermissionRequest,
+  Project,
   SessionId,
   SessionQuery,
   SessionSummary,
@@ -303,6 +304,23 @@ export interface AgentBackend {
   shareArtifact(id: string, options?: { expiresInHours?: number }): Promise<ArtifactShare>
   /** Revoke the link. Requires `capabilities.artifacts.share`. */
   unshareArtifact(id: string): Promise<void>
+
+  // --- Projects (§7.21) ---------------------------------------------------
+  //
+  // All four require `capabilities.projects`. A Hermes host without the
+  // plugin, or with one from before projects, answers 404 to the list — which
+  // the app reads as "no projects here" and carries on as it did without them.
+
+  /** The default project first, then most recently changed. Never empty. */
+  listProjects(): Promise<Project[]>
+  createProject(name: string): Promise<Project>
+  /**
+   * Rename a project, or point it at a session. A null `sessionId` lets go of
+   * the conversation without deleting it. The default project keeps its name.
+   */
+  updateProject(id: string, patch: { name?: string; sessionId?: SessionId | null }): Promise<Project>
+  /** Forget the project; its conversation is left alone. Refused for the default one. */
+  deleteProject(id: string): Promise<void>
 }
 
 /**

@@ -1,11 +1,11 @@
 import { FlashList, type FlashListRef } from '@shopify/flash-list'
-import { router, useLocalSearchParams } from 'expo-router'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { router } from 'expo-router'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native'
 import { ActivityIndicator, Keyboard, Platform, StyleSheet, View } from 'react-native'
 
+import type { SessionId } from '@/domain'
 import { useBackend, useConnectionState } from '@/state/ConnectionProvider'
-import { useAgentScopedRoute } from '@/state/agent-scope'
 import { useSelectedAgent, useSelectedServer } from '@/state/agents'
 import { useArtifacts } from '@/state/artifacts'
 import { useSheet } from '@/state/sheet'
@@ -14,7 +14,6 @@ import { useSessionStream } from '@/state/session-stream'
 import { useIsStreaming } from '@/state/stream-tail'
 import { useChatInbox } from '@/state/chat-inbox'
 import { useSpokenReply } from '@/state/use-spoken-reply'
-import { withAgent } from '@/ui/components/AgentGate'
 import { ApprovalCard, ApprovalNudge } from '@/ui/components/ApprovalCard'
 import { ArtifactCards } from '@/ui/components/ArtifactCards'
 import { ClarifyCard } from '@/ui/components/ClarifyCard'
@@ -42,14 +41,55 @@ import { useTheme } from '@/ui/ThemeProvider'
  *
  * The agent pill is shown here as a read-only indicator — you can't switch
  * agents mid-chat because the session id is scoped to one agent (§5.2).
+ *
+ * A component rather than a route because two places show a conversation:
+ * `/chat/[id]`, for a session opened from History or a notification, and home,
+ * for the current project's (§7.21). There is one of everything below — one
+ * send path, one follow rule — and the caller only says which session.
+ *
+ * **One session for the life of a mount.** The state in here — where the
+ * transcript is parked, which sections are open — belongs to a conversation,
+ * so a caller whose session can change gives this a `key` that changes with it.
  */
-function ChatScreen() {
+export function ChatView({
+  sessionId: id,
+  stale = false,
+  title,
+  headerRight,
+  takesInbox = true,
+  onMissing
+}: {
+  sessionId: SessionId
+  /**
+   * The agent moved on under this session (see `useAgentScopedRoute`), so
+   * nothing more is read for it. Only a route can go stale that way; home
+   * shows whichever project the selected agent is on.
+   */
+  stale?: boolean
+  /** Absent on the route, where the session's name is what you tapped to get here. */
+  title?: string
+  /** In place of the artifacts button. */
+  headerRight?: ReactNode
+  /**
+   * Whether a message handed over through `chat-inbox` is this view's to send.
+   *
+   * Home's conversation stays mounted under everything, including a
+   * `/chat/[id]` opened on the very same session — and the copy on screen is
+   * the one that should send, so its bubble appears where you are looking.
+   */
+  takesInbox?: boolean
+  /**
+   * The host has no session by this id (`SessionTranscript.missing`). The
+   * route has nothing better to do than show the empty transcript; a project
+   * lets go of the conversation.
+   */
+  onMissing?: () => void
+}) {
   const theme = useTheme()
   // The approval sentence names the *host* the command would run on (§7.6),
   // which is the server's rather than the agent's — several agents share one.
   const server = useSelectedServer()
   const agent = useSelectedAgent()
-  const { id } = useLocalSearchParams<{ id: string }>()
   const backend = useBackend()
   const state = useConnectionState()
   const openSidebar = useSidebar(store => store.show)
@@ -57,17 +97,9 @@ function ChatScreen() {
   const headerInset = useHeaderInset()
   const listRef = useRef<FlashListRef<TranscriptRow>>(null)
 
-  /**
-   * Whether the agent moved on under this session.
-   *
-   * The id in the route only resolves against the agent it was opened for
-   * (§5.2), so once the selection changes this screen is holding an address
-   * nobody can look up. It hands the stream nothing rather than the new
-   * agent's backend — which would fetch a stranger's session, or more likely a
-   * 404 over a transcript that was fine — and steps off the stack as soon as
-   * it is the screen in front of you.
-   */
-  const stale = useAgentScopedRoute()
+  // A stale view hands the stream nothing rather than the new agent's
+  // backend — which would fetch a stranger's session, or more likely a 404
+  // over a transcript that was fine.
   const stream = useSessionStream(stale ? null : backend, agent.scope ?? '', id, state)
   const streaming = useIsStreaming(stream.tail)
   // The composer offers Stop for the whole turn, not just while tokens land: a
@@ -281,8 +313,10 @@ function ChatScreen() {
   //
   // Not until the transcript has loaded: the load overwrites `entries`, so a
   // send that beats it in would have its own bubble wiped off the screen.
+  //
+  // And only while this view is the one to send it (`takesInbox`).
   useEffect(() => {
-    if (pendingMessage?.sessionId !== id || streamLoading) return
+    if (!takesInbox || pendingMessage?.sessionId !== id || streamLoading) return
 
     const handed = takeMessage(id)
 
@@ -292,7 +326,43 @@ function ChatScreen() {
     else silenceSpokenReply()
 
     streamSend(handed.text, handed.images)
-  }, [pendingMessage, takeMessage, streamLoading, streamSend, armSpokenReply, silenceSpokenReply, id])
+  }, [takesInbox, pendingMessage, takeMessage, streamLoading, streamSend, armSpokenReply, silenceSpokenReply, id])
+
+  /**
+   * Ask once more, with the socket up, about a conversation that came back empty.
+   *
+   * Only for a caller that wants to know a session is gone, and only because
+   * of when the first load usually runs: on a cold start it beats the socket,
+   * and without one the host cannot be asked to resume the session — which is
+   * the one answer that tells "deleted" from "nothing said yet". An empty
+   * transcript that was read while disconnected is therefore read again, once,
+   * when the connection opens. Never with a message on its way in: the load
+   * replaces the rows, and that is the bubble it would replace.
+   */
+  const reload = stream.reload
+  const askedWhileOpen = useRef(false)
+  const hasEntries = stream.entries.length > 0
+  const inboxHasOurs = pendingMessage?.sessionId === id
+
+  useEffect(() => {
+    if (!onMissing || stale || askedWhileOpen.current) return
+    if (state !== 'open' || streamLoading || hasEntries || inboxHasOurs || running) return
+
+    askedWhileOpen.current = true
+    reload()
+  }, [onMissing, stale, state, streamLoading, hasEntries, inboxHasOurs, running, reload])
+
+  // Reported once, and from an effect: the caller's answer is a write to the
+  // host, which has no business happening during a render.
+  const missing = !stale && stream.transcript?.missing === true
+  const reportedMissing = useRef(false)
+
+  useEffect(() => {
+    if (!missing || reportedMissing.current) return
+
+    reportedMissing.current = true
+    onMissing?.()
+  }, [missing, onMissing])
 
   /**
    * What this conversation produced, slotted into the transcript as cards.
@@ -396,10 +466,12 @@ function ChatScreen() {
     <ScheduledJobProvider>
       <View style={[styles.screen, { backgroundColor: theme.color.bg }]}>
         <ScreenHeader
-          // No title: the session's name is what you tapped to get here, and
-          // the transcript under it says what it is. The subtitle is silent on
-          // a healthy connection for the same reason — it exists to report
-          // trouble, not to fill the row.
+          // No title on the route: the session's name is what you tapped to
+          // get here, and the transcript under it says what it is. Home
+          // passes its project's. The subtitle is silent on a healthy
+          // connection for the same reason — it exists to report trouble, not
+          // to fill the row.
+          {...(title ? { title } : {})}
           onMenu={openSidebar}
           subtitle={
             state === 'open' ? null : (
@@ -412,7 +484,9 @@ function ChatScreen() {
             // What this conversation produced, one tap away. Only on a host
             // that keeps artifacts; the placeholder stays otherwise so the
             // row's shape does not change with the host.
-            backend?.capabilities.artifacts.store ? (
+            headerRight !== undefined ? (
+              headerRight
+            ) : backend?.capabilities.artifacts.store ? (
               <View>
                 <IconButton
                   name="box-archive"
@@ -654,5 +728,3 @@ const styles = StyleSheet.create({
     bottom: 0
   }
 })
-
-export default withAgent(ChatScreen)

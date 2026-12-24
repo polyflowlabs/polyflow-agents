@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { SessionSummary } from '@/domain'
 import { useBackend, useConnectionFault, useConnectionState } from '@/state/ConnectionProvider'
 import { useSelectedAgent } from '@/state/agents'
+import { useProjectsState } from '@/state/projects'
 import { useSessions, useSessionSearch } from '@/state/queries'
 import { useSidebar } from '@/state/sidebar'
 import { BlockedStrip } from '@/ui/components/BlockedStrip'
@@ -42,6 +43,10 @@ function SessionsScreen() {
   const [query, setQuery] = useState('')
 
   const sessions = useSessions(agent.scope ?? '', backend)
+  // Called History where the agent has projects (§7.21): home is then a
+  // project's ongoing conversation, and this is every conversation there has
+  // been. The list, the search and where a row leads are the same either way.
+  const hasProjects = useProjectsState(agent.scope ?? '', backend).availability === 'available'
   const search = useSessionSearch(agent.scope ?? '', backend, query)
 
   const groups = useMemo(() => groupSessions(sessions.data ?? []), [sessions.data])
@@ -78,7 +83,7 @@ function SessionsScreen() {
         />
       ) : (
         <ScreenHeader
-          title="Sessions"
+          title={hasProjects ? 'History' : 'Sessions'}
           onMenu={openSidebar}
           right={
             <IconButton

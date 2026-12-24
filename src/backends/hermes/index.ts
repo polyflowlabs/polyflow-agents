@@ -55,6 +55,7 @@ import {
   type PermissionRequest,
   type Observable,
   type PermissionOutcome,
+  type Project,
   type SessionId,
   type SessionQuery,
   type SessionSearchHit,
@@ -68,6 +69,7 @@ import {
 import { mapGatewayEvent, type MapContext, toEventRecord } from './event-map'
 import { createHeldEvents } from './held-events'
 import { toCreatePayload, toDeliveryTarget, toScheduledJob, toScheduledJobRun, toUpdatePayload } from './scheduled'
+import { toProjectResult, toProjects } from './projects'
 import { toSearchHit, toSessionSummary, toTranscriptEntries, usableTitle } from './normalize'
 import { type ArtifactRow, type ArtifactVersionRow, HermesRest, type HermesRestConfig, HermesRestError } from './rest'
 
@@ -190,7 +192,10 @@ export const HERMES_CAPABILITIES: Capabilities = {
   push: { register: true },
   // Same plugin, same caveat. `share` is "links can be minted"; whether one
   // clears the host's auth gate is the host's call (`docs/artifacts.md` §5).
-  artifacts: { store: true, share: true }
+  artifacts: { store: true, share: true },
+  // The plugin once more, and a newer part of it: a host whose plugin predates
+  // projects answers 404 exactly as one without the plugin does.
+  projects: true
 }
 
 const OUTCOME_TO_CHOICE: Record<PermissionOutcome, string> = {
@@ -718,14 +723,35 @@ export class HermesBackend implements AgentBackend {
     // one created seconds ago 404s until its first turn lands. That is an empty
     // transcript, not a failure, and reporting it as one left an error banner
     // pinned above a chat that was working perfectly.
+    //
+    // Which is also why a 404 alone cannot say a session is *gone*. That takes
+    // all three answers agreeing: no transcript, no record, and the gateway
+    // itself refusing to resume it. A resume that failed for want of a socket
+    // is not a refusal, and a session created on this connection never asks.
+    const gone = { messages: false, info: false, resume: false }
+
     const [messages, info] = await Promise.all([
-      this.rest.sessionMessages(id).catch(emptyOn404),
-      this.rest.session(id).catch(() => null),
+      this.rest.sessionMessages(id).catch(error => {
+        const empty = emptyOn404(error)
+
+        gone.messages = true
+
+        return empty
+      }),
+      this.rest.session(id).catch(error => {
+        gone.info = error instanceof HermesRestError && error.status === 404
+
+        return null
+      }),
       // Resume alongside the transcript, not for the runtime id — for the
       // approval snapshot it carries. Idempotent and cheap on a live session,
       // and it is the only way to learn about a prompt raised while the app was
       // closed. A failure here must not fail the load.
-      this.runtimeIdFor(id).catch(() => null)
+      this.runtimeIdFor(id).catch(error => {
+        gone.resume = error instanceof JsonRpcGatewayError
+
+        return null
+      })
     ])
 
     return {
@@ -739,7 +765,8 @@ export class HermesBackend implements AgentBackend {
         ? { inputTokens: info.input_tokens, outputTokens: info.output_tokens, costUsd: info.actual_cost_usd ?? undefined }
         : null,
       pendingApproval: this.pendingApprovals.get(id) ?? null,
-      pendingClarify: this.pendingClarifies.get(id) ?? null
+      pendingClarify: this.pendingClarifies.get(id) ?? null,
+      ...(gone.messages && gone.info && gone.resume ? { missing: true } : {})
     }
   }
 
@@ -1217,6 +1244,29 @@ export class HermesBackend implements AgentBackend {
 
   unshareArtifact(id: string): Promise<void> {
     return this.rest.unshareArtifact(id)
+  }
+
+  // --- Projects -----------------------------------------------------------
+
+  async listProjects(): Promise<Project[]> {
+    return toProjects(await this.rest.listProjects())
+  }
+
+  async createProject(name: string): Promise<Project> {
+    return toProjectResult(await this.rest.createProject(name))
+  }
+
+  async updateProject(id: string, patch: { name?: string; sessionId?: SessionId | null }): Promise<Project> {
+    return toProjectResult(
+      await this.rest.updateProject(id, {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.sessionId !== undefined ? { sessionId: patch.sessionId } : {})
+      })
+    )
+  }
+
+  deleteProject(id: string): Promise<void> {
+    return this.rest.deleteProject(id)
   }
 }
 

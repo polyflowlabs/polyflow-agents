@@ -244,7 +244,8 @@ vendored and why the desktop client is reference-only.
 
 ## Where this is
 
-Every screen in the design handoff is built: Sessions and search, Chat with
+Every screen in the design handoff is built: Projects (home is the current
+project's ongoing conversation, on a host with the plugin), Sessions and search, Chat with
 token streaming, tool cards and blocking approvals, Logs & events,
 Tools & integrations, Model, Scheduled jobs, Notifications, Voice, the agent switcher and
 add-agent — on top of the domain seam, the vendored Hermes client and its React

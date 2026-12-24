@@ -115,6 +115,7 @@ const DEFAULT_TIMEOUT_MS = 30_000
  */
 const PUSH_ROUTE = '/api/plugins/polyflow_agents_push/devices'
 const ARTIFACTS_ROUTE = '/api/plugins/polyflow_agents_push/artifacts'
+const PROJECTS_ROUTE = '/api/plugins/polyflow_agents_push/projects'
 
 /** How long the bytes of one artifact may take to arrive. Same ceiling as an upload. */
 const ARTIFACT_BYTES_TIMEOUT_MS = 120_000
@@ -517,6 +518,33 @@ export class HermesRest {
 
   unshareArtifact(id: string): Promise<void> {
     return this.request<void>(`${ARTIFACTS_ROUTE}/${encodeURIComponent(id)}/share`, { method: 'DELETE', timeoutMs: 15_000 })
+  }
+
+  // --- Projects -----------------------------------------------------------
+  //
+  // The same plugin again (`host/polyflow_agents_push/projects.py`). A list
+  // belongs to a profile, and `withProfile` already names it on every request
+  // — left out for the default profile, which is how the plugin reads it too.
+  // Returned unparsed: `projects.ts` is what decides whether a row is one.
+
+  listProjects(): Promise<unknown> {
+    return this.request<unknown>(PROJECTS_ROUTE, { timeoutMs: 15_000 })
+  }
+
+  createProject(name: string): Promise<unknown> {
+    return this.request<unknown>(PROJECTS_ROUTE, { method: 'POST', body: { name }, timeoutMs: 15_000 })
+  }
+
+  updateProject(id: string, patch: { name?: string; sessionId?: string | null }): Promise<unknown> {
+    return this.request<unknown>(`${PROJECTS_ROUTE}/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: patch,
+      timeoutMs: 15_000
+    })
+  }
+
+  deleteProject(id: string): Promise<void> {
+    return this.request<void>(`${PROJECTS_ROUTE}/${encodeURIComponent(id)}`, { method: 'DELETE', timeoutMs: 15_000 })
   }
 
   transcribe(dataUrl: string, mimeType: string): Promise<AudioTranscriptionResponse> {

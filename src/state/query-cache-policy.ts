@@ -50,8 +50,11 @@ export const MAX_PERSISTED_TRANSCRIPTS = 20
 /**
  * Whether a query is worth keeping across launches.
  *
- * Only the two reads that decide whether the app opens onto something or onto
- * a spinner: the session list, and the transcripts actually visited. Search
+ * Only the reads that decide whether the app opens onto something or onto a
+ * spinner: the session list, the transcripts actually visited, and the project
+ * list — which is what says home is a project's conversation at all (§7.21),
+ * so without it every launch would open on the new-session screen and then
+ * change its mind. Search
  * results are deliberately excluded — they are keyed by query string, so they
  * would accumulate one entry per thing ever typed and none of them is what
  * anybody sees on launch.
@@ -64,7 +67,7 @@ export function shouldPersistQuery(query: Pick<Query, 'queryKey' | 'state'>): bo
 
   const [root, , kind] = query.queryKey as unknown[]
 
-  return root === 'agent' && (kind === 'sessions' || kind === 'transcript')
+  return root === 'agent' && (kind === 'sessions' || kind === 'transcript' || kind === 'projects')
 }
 
 /**
