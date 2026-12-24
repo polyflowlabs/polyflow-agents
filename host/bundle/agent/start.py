@@ -8,7 +8,9 @@ There are two agents in the one Hermes:
 
     private  the default profile. The local model, the store as its memory,
              and no tool that runs or sends anything. It can build an app
-             for the phone, and save a file there.
+             for the phone, and save a file there. With a cloud agent
+             connected it can also hand that agent a task, once the person
+             has read the task on their phone and allowed it.
     cloud    a profile that exists once a provider is connected. A cloud
              model with every tool; its shell and files are in the sandbox
              container, which cannot reach the store.
@@ -51,9 +53,21 @@ STORE_URL = os.environ.get("POLYFLOW_STORE_URL", "http://store:1933")
 # plugin's store in this container; they run nothing, read no file here and
 # open no connection, so they give the cloud agent no way to the store's key.
 APPS_TOOLSET = "apps"
+# The phone plugin's other toolset: one tool, with which the private agent
+# hands a task to the cloud agent. The private agent gets it, and only while a
+# cloud agent is connected. The cloud agent never does: it could hand nothing
+# to anyone but itself, and it is given nothing this file does not name.
+HANDOFF_TOOLSET = "handoff"
+# Every toolset the phone plugin brings. Hermes turns a plugin's toolset on by
+# itself unless it is "known" for the platform and left out of the platform's
+# list, so both agents are told of both names and each list says which it has.
+PLUGIN_TOOLSETS = [APPS_TOOLSET, HANDOFF_TOOLSET]
 # What the private agent may do: read and write its memory, ask, and hand the
 # phone something it made. No shell, no files, no browser, nothing that sends.
 TOOLSETS = ["memory", "clarify", APPS_TOOLSET]
+# One hand-off may wait ten minutes for the person's answer and fifteen for the
+# cloud agent's work. Hermes gives up on a tool call after seven unless told.
+HANDOFF_SECONDS = 1560
 # The phone, the watch and the desktop app all reach Hermes through `serve`,
 # which takes its tools from the "cli" row.
 PLATFORMS = ["cli"]
@@ -139,6 +153,13 @@ def set_env(path: Path, ours: dict[str, str], names: tuple[str, ...]) -> None:
     write_private(path, "\n".join([*kept, *(f"{name}={value}" for name, value in ours.items())]) + "\n")
 
 
+def known_plugin_toolsets() -> str:
+    """Name the plugin's toolsets, so that one left out of a list below is off and not on by default."""
+    return "known_plugin_toolsets:\n" + "".join(
+        f"  {platform}:\n" + "".join(f"    - {tool}\n" for tool in PLUGIN_TOOLSETS) for platform in PLATFORMS
+    )
+
+
 def cloud_yaml(model: str, url: str, key_file: Path) -> str:
     """The cloud agent: a model somewhere else, and the sandbox for its hands."""
     if url:
@@ -157,7 +178,8 @@ model:
 # Hermes adds nothing to itself: what runs here is what the image was built with.
 security:
   allow_lazy_installs: false
-platform_toolsets:
+# A plugin toolset named here and not listed below is off for this agent.
+{known_plugin_toolsets()}platform_toolsets:
   cli:
 {"".join(f"    - {tool}" + chr(10) for tool in CLOUD_TOOLSETS)}"""
 
@@ -174,9 +196,16 @@ stt:
 """
 
 
-def config_yaml(model: str) -> str:
+def config_yaml(model: str, handoff: bool = False) -> str:
+    """The private agent. `handoff` is whether there is a cloud agent it may hand a task to."""
+    tools = [*TOOLSETS, HANDOFF_TOOLSET] if handoff else TOOLSETS
     toolsets = "".join(
-        f"  {platform}:\n" + "".join(f"    - {tool}\n" for tool in TOOLSETS) for platform in PLATFORMS
+        f"  {platform}:\n" + "".join(f"    - {tool}\n" for tool in tools) for platform in PLATFORMS
+    )
+    waiting = (
+        "# A hand-off waits for the person and then for the cloud agent.\n"
+        f"timeouts:\n  tools:\n    sequential_call: {HANDOFF_SECONDS}\n    concurrent_batch: {HANDOFF_SECONDS}\n"
+        if handoff else ""
     )
     return f"""# Written by the bundle at every start: changes made here do not last.
 # Everything this agent uses runs on this machine.
@@ -206,7 +235,8 @@ display:
 # Hermes adds nothing to itself: what runs here is what the image was built with.
 security:
   allow_lazy_installs: false
-platform_toolsets:
+{waiting}# A plugin toolset named here and not listed below is off for this agent.
+{known_plugin_toolsets()}platform_toolsets:
 {toolsets}"""
 
 
@@ -300,7 +330,8 @@ def prepare() -> str:
         os.lchown(dest, uid, gid)
 
     model = (MODELS / "chat.name").read_text().strip()
-    write_private(HOME / "config.yaml", config_yaml(model))
+    # The hand-off tool only where there is a cloud agent to hand to.
+    write_private(HOME / "config.yaml", config_yaml(model, handoff=CLOUD.exists()))
     set_env(HOME / ".env", {
         "OPENVIKING_ENDPOINT": STORE_URL,
         "OPENVIKING_API_KEY": STORE_KEY.read_text().strip(),
