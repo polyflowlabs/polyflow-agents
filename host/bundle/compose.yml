@@ -1,11 +1,13 @@
 # The private half of the host: a local model, an embedding model, the
-# knowledge store, and the mail and calendar sync. Start it with
+# knowledge store, the mail and calendar sync, and the agent that answers from
+# them. Start it with
 # `./polyflow-host up`, which picks the files and the model size.
 #
 # Two networks carry the privacy rule, so it does not rest on configuration:
 #
-#   private   has no route out of this machine. The models and the store are
-#             on it and on nothing else: what they hold cannot be sent anywhere.
+#   private   has no route out of this machine. The models, the store and the
+#             agent are on it and on nothing else: what they hold cannot be
+#             sent anywhere.
 #   egress    reaches the internet. Only the sync (to read Google) and the
 #             one-off model download are on it.
 #
@@ -93,8 +95,47 @@ services:
     networks: [private, egress]
     restart: unless-stopped
 
-  # The one way in from this machine: the store and the model, on localhost,
-  # for the agent host. It forwards bytes and holds nothing.
+  # Hermes, answering from the local model and the store. It has no shell, no
+  # file tools and no route out: the phone and the watch reach it through the
+  # door, behind the login.
+  agent:
+    image: polyflow-host-agent
+    build:
+      context: ..
+      dockerfile: bundle/agent/Dockerfile
+      args:
+        HERMES_IMAGE: ${POLYFLOW_HERMES_IMAGE:-nousresearch/hermes-agent:stable}
+    depends_on:
+      store: { condition: service_healthy }
+    volumes:
+      - agent-data:/opt/data
+      - login:/login:ro
+      - models:/models:ro
+      - keys:/keys:ro
+    networks: [private]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9119/api/status', timeout=4)"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 40s
+
+  # Makes the login, once, and is the only thing that can write it. Run by
+  # `polyflow-host up`; it has no network at all.
+  login:
+    image: polyflow-host-agent
+    pull_policy: never
+    profiles: [setup]
+    command: ["login-init"]
+    volumes:
+      - login:/login
+    network_mode: none
+    restart: "no"
+
+  # The one way in. The agent is open to the phone and the watch, behind its
+  # login; the store and the model are for this machine only. It forwards
+  # bytes and holds nothing.
   door:
     image: nginx:1.29-alpine
     depends_on:
@@ -105,6 +146,7 @@ services:
     ports:
       - "127.0.0.1:${POLYFLOW_STORE_PORT:-1933}:1933"
       - "127.0.0.1:${POLYFLOW_MODEL_PORT:-8883}:8080"
+      - "${POLYFLOW_AGENT_BIND:-0.0.0.0}:${POLYFLOW_AGENT_PORT:-9119}:9119"
     restart: unless-stopped
 
 networks:
@@ -117,3 +159,5 @@ volumes:
   store-data:
   keys:
   sync-state:
+  agent-data:
+  login:

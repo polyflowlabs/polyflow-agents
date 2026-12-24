@@ -1,16 +1,19 @@
 # The host, as a bundle
 
 The private half of the host, started by one command: a local model, an
-embedding model, the knowledge store, and the mail and calendar sync. Linux
-first; it also runs under Docker Desktop on a Mac, on the processor alone.
+embedding model, the knowledge store, the mail and calendar sync, and a Hermes
+agent that answers from them. Linux first; it also runs under Docker Desktop on a Mac, on the processor alone.
 
 ```bash
 ./polyflow-host up
 ```
 
 The first start downloads the models (1 to 10 GB, by the size chosen) and
-builds three small images. After that it starts in under a minute, and comes
-back by itself after a restart of the machine.
+Hermes (1.4 GB), and builds four images. After that it starts in under a
+minute, and comes back by itself after a restart of the machine.
+
+It ends by showing a username and a password, **once**. Add a server in the
+phone app with this machine's address, port 9119, and those two.
 
 ## What it starts
 
@@ -21,17 +24,22 @@ back by itself after a restart of the machine.
 | `embed` | The embedding model, on the processor | No |
 | `store` | OpenViking, the knowledge store | No |
 | `sync` | Reads Gmail and Google Calendar, read-only, every 15 minutes ([`../knowledge_sync`](../knowledge_sync)) | Yes, to Google |
-| `door` | Forwards `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) for the agent host | Holds nothing |
+| `agent` | Hermes, with the model above, the store as its memory, and the phone and watch plugin | No |
+| `door` | Forwards port 9119 to the agent; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |
 
 ## The privacy rule is the wiring
 
-- The models and the store are on a network with **no route out of the
-  machine**. Text that reaches them cannot be sent anywhere by them.
+- The models, the store and the agent are on a network with **no route out of
+  the machine**. Text that reaches them cannot be sent anywhere by them.
+- The agent has **no shell, no file tools and no browser**: it reads and writes
+  its memory, and asks. Its configuration is written again at every start.
 - The Google token is in a volume that **only the sync container mounts**. No
   agent, and no other container, can read it.
 - The store **asks for a key from its first minute**. The key is made on the
-  first start and handed only to the sync and, through `hermes-profile`, to
-  the one Hermes profile that is meant to read the store.
+  first start and handed only to the sync and the agent.
+- The agent **asks for a login**. The password is made on the first start and
+  shown once; only its hash is kept, in a volume the agent can read and cannot
+  write.
 
 None of this needs a Linux user, a systemd unit or a file edited by hand.
 
@@ -67,22 +75,33 @@ step is the one still to be removed for people who are not developers.)
 slow, because the local model reads every thread: allow hours for a few
 thousand.
 
-## Letting Hermes use it
+## The agent
 
-```bash
-./polyflow-host hermes-profile          # the profile is called "private"
-```
+Hermes runs in the bundle as published, with two plugins added when the image
+is built: OpenViking's memory provider, and this repository's
+[`polyflow_agents_push`](../polyflow_agents_push) for the phone and the watch.
 
-This writes a Hermes profile that runs on the bundle's model alone, with the
-store as its memory and no terminal or file tools. Restart `hermes serve` and
-it appears as an agent in the app.
-
-Hermes itself is not in the bundle yet; it runs on the machine as before.
+- **Reaching it.** Port 9119 is open to the network this machine is on, so the
+  phone can find it; the login is all that guards it, and the connection is
+  plain HTTP. On a network you do not trust, bind it to an address that is
+  private already, such as a Tailscale one: `POLYFLOW_AGENT_BIND=100.x.y.z`.
+  `POLYFLOW_AGENT_PORT` moves the port.
+- **The password.** `./polyflow-host new-password` replaces it and signs
+  every device out.
+- **What it cannot do yet.** With no route out it cannot send push
+  notifications, so the phone hears from it only while the app is open. It is
+  one agent on the local model; an agent on a cloud model, for work that is
+  not private, is not in the bundle yet.
+- **Another Hermes.** `POLYFLOW_HERMES_IMAGE` names the image to build on. A
+  Hermes that already runs on this machine can use the bundle's model and
+  store instead: `./polyflow-host hermes-profile` writes it a profile called
+  "private" with the same limits.
 
 ## Day to day
 
 ```bash
 ./polyflow-host status      # what is running, which model, what has synced
+./polyflow-host new-password
 ./polyflow-host sync-now    # do not wait for the timer
 ./polyflow-host logs sync   # watch one service
 ./polyflow-host down        # stop; everything stored is kept
@@ -93,7 +112,8 @@ To forget everything: `docker compose -f compose.yml down --volumes`.
 ## Licences
 
 The bundle starts other people's software as services of their own, unmodified:
-llama.cpp (MIT), the Qwen3 models (Apache-2.0), nginx (BSD-2-Clause), and
+Hermes (MIT), llama.cpp (MIT), the Qwen3 models (Apache-2.0), nginx
+(BSD-2-Clause), and
 **OpenViking, which is AGPL-3.0**. Running it unmodified beside our code is
 within that licence, but anyone who ships this bundle to others should read it:
 changes to OpenViking itself would have to be published.
@@ -106,4 +126,4 @@ npm run check:bundle        # or: python3 host/bundle/test_bundle.py
 
 Checks the model chooser's rules and the compose files' privacy wiring without
 starting anything. Starting it for real is `./polyflow-host up --model tiny`,
-which needs about 3 GB of disk and no graphics card.
+which needs about 9 GB of disk and no graphics card.

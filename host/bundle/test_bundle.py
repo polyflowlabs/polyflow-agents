@@ -17,6 +17,9 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("fetch", HERE / "models" / "fetch.py")
 fetch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetch)
+spec = importlib.util.spec_from_file_location("start", HERE / "agent" / "start.py")
+start = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(start)
 
 
 class Choosing(unittest.TestCase):
@@ -53,7 +56,7 @@ class Choosing(unittest.TestCase):
 class Wiring(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        out = subprocess.run(["docker", "compose", "-f", str(HERE / "compose.yml"), "config", "--format", "json"],
+        out = subprocess.run(["docker", "compose", "-f", str(HERE / "compose.yml"), "--profile", "*", "config", "--format", "json"],
                              capture_output=True, text=True, check=True).stdout
         cls.conf = json.loads(out)
         cls.services = cls.conf["services"]
@@ -65,8 +68,8 @@ class Wiring(unittest.TestCase):
         self.assertTrue(self.conf["networks"]["private"].get("internal"))
         self.assertFalse(self.conf["networks"]["egress"].get("internal"))
 
-    def test_the_models_and_the_store_are_on_it_alone(self) -> None:
-        for name in ("model", "embed", "store"):
+    def test_the_models_the_store_and_the_agent_are_on_it_alone(self) -> None:
+        for name in ("model", "embed", "store", "agent"):
             self.assertEqual(self.networks(name), ["private"], name)
             self.assertFalse(self.services[name].get("ports"), f"{name} publishes no port of its own")
 
@@ -83,12 +86,39 @@ class Wiring(unittest.TestCase):
                 if volume.get("source") == "store-data":
                     self.assertEqual(name, "store")
 
-    def test_the_door_opens_on_this_machine_only(self) -> None:
-        ports = self.services["door"]["ports"]
-        self.assertEqual(sorted(p["target"] for p in ports), [1933, 8080])
-        self.assertTrue(all(p.get("host_ip") == "127.0.0.1" for p in ports))
+    def test_only_the_login_step_can_write_the_login_and_it_has_no_network(self) -> None:
+        for name, service in self.services.items():
+            for volume in service.get("volumes") or []:
+                if volume.get("source") == "login":
+                    self.assertIn(name, ("agent", "login"))
+                    self.assertEqual(bool(volume.get("read_only")), name == "agent")
+        self.assertEqual(self.services["login"].get("network_mode"), "none")
+        self.assertEqual(self.services["login"].get("profiles"), ["setup"])
+
+    def test_the_door_opens_the_agent_and_keeps_the_rest_to_this_machine(self) -> None:
+        ports = {p["target"]: p.get("host_ip") for p in self.services["door"]["ports"]}
+        self.assertEqual(sorted(ports), [1933, 8080, 9119])
+        self.assertEqual((ports[1933], ports[8080]), ("127.0.0.1", "127.0.0.1"))
         published = [name for name, service in self.services.items() if service.get("ports")]
         self.assertEqual(published, ["door"])
+
+
+class Agent(unittest.TestCase):
+    def test_its_configuration_has_no_cloud_and_no_shell(self) -> None:
+        text = start.config_yaml("qwen3-4b")
+        self.assertEqual(re.findall(r"https?://\S+", text), ["http://model:8080/v1", "http://store:1933"])
+        self.assertIn("  default: qwen3-4b\n", text)
+        self.assertIn("  provider: openviking\n", text)
+        tools = text[text.index("platform_toolsets:"):]
+        self.assertEqual(re.findall(r"^  (\w+):$", tools, re.M), ["cli"])
+        self.assertEqual(re.findall(r"^    - (\w+)$", tools, re.M), ["memory", "clarify"])
+        # The store's key goes in the environment file, never in this one.
+        self.assertEqual(re.findall(r"api_key: (\S+)", text), ["none"])
+
+    def test_it_will_not_start_without_a_login(self) -> None:
+        self.assertFalse(start.LOGIN.exists())
+        with self.assertRaises(SystemExit):
+            start.prepare()
 
 
 class Wrapper(unittest.TestCase):

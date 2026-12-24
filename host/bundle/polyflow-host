@@ -17,6 +17,8 @@ polyflow-host <command>
 
   up [--model auto|tiny|small|medium|large]
                     start everything; the first time, this downloads the models
+                    and shows the password for the phone and the watch, once
+  new-password      replace that password and show the new one, once
   status            what is running, which model, and what has been synced
   connect-google <client.json>
                     sign in to Google, read-only, once (README.md)
@@ -33,15 +35,39 @@ need_docker() {
     docker compose version >/dev/null 2>&1 || { echo "Docker is here but not its compose plugin." >&2; exit 1; }
 }
 
+show_login() {
+    cat <<TEXT
+
+The agent is on port ${POLYFLOW_AGENT_PORT:-9119} of this machine. In the phone app, add a
+server with this machine's address and:
+
+    username  polyflow
+    password  $1
+
+The password is not kept anywhere and will not be shown again.
+\`polyflow-host new-password\` makes a new one.
+TEXT
+}
+
 cmd="${1:-}"; [ "$#" -gt 0 ] && shift
 
 case "$cmd" in
 up)
     need_docker
     if [ "${1:-}" = "--model" ]; then export POLYFLOW_MODEL="${2:?which model?}"; fi
+    dc build --quiet agent
+    # Prints a password only the first time; nothing keeps it but you.
+    password="$(dc run --rm -T login login-init)"
     dc up --detach --build --wait
     echo
     "$0" status
+    [ -z "$password" ] || show_login "$password"
+    ;;
+new-password)
+    need_docker
+    password="$(dc run --rm -T login login-new)"
+    dc restart agent >/dev/null
+    show_login "$password"
     ;;
 status)
     need_docker
