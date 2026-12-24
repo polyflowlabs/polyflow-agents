@@ -1002,8 +1002,8 @@ def check_apps(module, client, base: str, home: Path) -> None:
     ctx = FakeContext()
     names = tools.register_tools(ctx)
 
-    if names != ["app_create", "app_update", "app_read", "app_list", "artifact_save"]:
-        fail(f"the five tools should register, got {names!r}")
+    if names != ["app_create", "app_update", "app_read", "app_list", "app_ui_reference", "artifact_save"]:
+        fail(f"the six tools should register, got {names!r}")
 
     for name, entry in ctx.tools.items():
         schema = entry["schema"]
@@ -1018,6 +1018,14 @@ def check_apps(module, client, base: str, home: Path) -> None:
     for told in ("window.polyflow", "NO network access", "domains", "may refuse", "polyflow.storage", "polyflow.ask"):
         if told not in ctx.tools["app_create"]["schema"]["description"]:
             fail(f"app_create must tell the model about {told!r}")
+
+    # The UI runtime (`docs/artifacts.md` §8.7): the default way to build, said
+    # in the description every turn carries, and short enough to be carried.
+    for told in ("polyflow-ui.js", "polyflow-ui.css", "PolyflowApp.mount(App)", "html`", "onPress", "app_ui_reference", "Plain HTML"):
+        if told not in ctx.tools["app_create"]["schema"]["description"]:
+            fail(f"app_create must tell the model about {told!r}")
+    if len(ctx.tools["app_create"]["schema"]["description"]) > 6000:
+        fail("app_create's description is in every turn's context; the long form belongs in app_ui_reference")
 
     # An older Hermes has no `register_tool`; the rest of the plugin must load.
     class OldContext:
@@ -1043,7 +1051,7 @@ def check_apps(module, client, base: str, home: Path) -> None:
     tools.logger.disabled = True
 
     try:
-        if tools.register_tools(PickyContext()) != ["app_create", "app_update", "app_read", "artifact_save"]:
+        if tools.register_tools(PickyContext()) != ["app_create", "app_update", "app_read", "app_ui_reference", "artifact_save"]:
             fail("one tool failing to register should not cost the others")
     finally:
         tools.logger.disabled = quiet
@@ -1119,6 +1127,10 @@ def check_apps(module, client, base: str, home: Path) -> None:
         "two names differing by case": {"index.html": page, "App.js": "x", "app.js": "y"},
         "a file that is also a folder": {"index.html": page, "a.js": "x", "a.js/b.js": "y"},
         "an empty file": {"index.html": page, "a.js": ""},
+        "a file with the UI runtime's name": {"index.html": page, "polyflow-ui.js": "alert(1)"},
+        "a stylesheet with the UI runtime's name": {"index.html": page, "polyflow-ui.css": "body{}"},
+        "the UI runtime's name in another case": {"index.html": page, "Polyflow-UI.js": "alert(1)"},
+        "a folder with the UI runtime's name": {"index.html": page, "polyflow-ui.js/x.js": "alert(1)"},
         "a binary file that is not base64": {"index.html": page, "a.png": "not base64 at all!"},
         "content that is not a string": {"index.html": page, "a.json": {"x": 1}},
         "one file over the limit": {"index.html": page, "big.js": "x" * (apps.MAX_FILE_BYTES + 1)},
@@ -1133,6 +1145,13 @@ def check_apps(module, client, base: str, home: Path) -> None:
 
         if "error" not in answer:
             fail(f"{what} should be refused, got {answer!r}")
+
+    # The name is the phone's only at the top of the app: a page in a folder
+    # links `../polyflow-ui.js`, and a file of that name elsewhere shadows nothing.
+    if apps.clean_path("lib/polyflow-ui.js") != "lib/polyflow-ui.js":
+        fail("a file named like the UI runtime in a folder is the app's own")
+    if "app_ui_reference" not in call("app_create", {"name": "Bad", "files": {"index.html": page, "polyflow-ui.js": "x"}}).get("error", ""):
+        fail("refusing the UI runtime's name should send the model to the reference")
 
     if "error" not in call("app_create", {"name": "Bad", "files": {"index.html": page, "main.js": "x"}, "entry": "main.js"}):
         fail("an entry that is not a page should be refused")
@@ -1174,6 +1193,39 @@ def check_apps(module, client, base: str, home: Path) -> None:
 
     if leftovers:
         fail(f"a refused app left files behind: {leftovers!r}")
+
+    # --- The UI reference -------------------------------------------------
+    pushes = len(sent)
+    overview = call("app_ui_reference", {})
+
+    for part in ("setup", "globals", "helpers", "layout", "example", "components", "icons"):
+        if not overview.get(part):
+            fail(f"app_ui_reference should answer {part!r} when no component is named, got {sorted(overview)!r}")
+    if "polyflow-ui.js" not in overview["example"]["index.html"] or "PolyflowApp.mount(App)" not in overview["example"]["app.js"]:
+        fail("the overview's example should be a whole app on the runtime")
+    if overview["example"]["app.js"] not in ctx.tools["app_create"]["schema"]["description"]:
+        fail("the example in app_create's description should be the one the reference holds, which is the one the tests render")
+
+    for name in overview["components"]:
+        doc = call("app_ui_reference", {"component": name})
+
+        if doc.get("component") != name or not doc.get("summary") or "function Example()" not in doc.get("example", "") or not isinstance(doc.get("props"), dict):
+            fail(f"app_ui_reference should answer {name}'s props and an example, got {doc!r}")
+        if name not in ctx.tools["app_create"]["schema"]["description"]:
+            fail(f"app_create should name {name}, so the model knows to ask about it")
+
+    button = call("app_ui_reference", {"component": " button "})
+
+    if button.get("component") != "Button" or "onPress" not in button["props"] or button["props"]["variant"].get("type") != "Variant":
+        fail(f"a component is found whatever its case, with the props the package declares, got {button!r}")
+    if call("app_ui_reference", {"component": "Tab"}).get("component") != "Tabs":
+        fail("a part of a component should answer the component it belongs to")
+    if "error" not in call("app_ui_reference", {"component": "AutoComplete"}) or "error" not in call("app_ui_reference", {"component": "Carousel"}):
+        fail("a component that is not documented, or not there, should say so")
+    if "Button" not in call("app_ui_reference", {"component": "Carousel"})["error"]:
+        fail("the refusal should list what there is")
+    if len(sent) != pushes:
+        fail("looking something up is not news for the phone")
 
     # --- Reading, updating, versions --------------------------------------
     listing = call("app_read", {"id": app_id})

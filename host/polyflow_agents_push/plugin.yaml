@@ -16,6 +16,7 @@ provides_tools:
   - app_update
   - app_read
   - app_list
+  - app_ui_reference
   - artifact_save
   - handoff_to_cloud
 optional_env:

@@ -392,7 +392,7 @@ unknown.
 
 ### 8.1 What the agent can build
 
-The plugin registers five tools with Hermes (`tools.py`, toolset `apps`). They
+The plugin registers six tools with Hermes (`tools.py`, toolset `apps`). They
 *carry* the content, which is the difference from §3: the capture hook reads a
 path off the disk of the process that ran the turn, and in the bundle that
 finds nothing — the cloud agent writes inside its sandbox container and the
@@ -404,6 +404,7 @@ private agent has no file tools at all.
 | `app_update` | `{id, files?, name?, description?, entry?, domains?}` → a new version; files not named stay, a path set to `null` is removed, `domains` replaces the list |
 | `app_read` | `{id}` → the manifest; `{id, path}` → one file's content |
 | `app_list` | this agent's apps, newest first |
+| `app_ui_reference` | `{}` → how to build on the UI runtime (§8.7); `{component}` → that component's props and an example |
 | `artifact_save` | `{name, content, mime_type?, encoding?}` → an ordinary artifact from content rather than from a path; the same name in the same session is a new version of it |
 
 A refusal comes back as `{"error": "…"}` in words the model can act on. The
@@ -453,6 +454,7 @@ manifest that names its files, and a file no kept version names is removed.
 | One app | 2 MB |
 | Path | relative, `/`-separated, at most 6 deep and 100 long; letters, digits, `.`, `-`, `_`; no segment starting with a dot; no `..`, no absolute path, no backslash, no control character |
 | Types | `html css js mjs json svg txt md` as text; `png jpg jpeg gif webp woff2 wasm` as base64 |
+| Reserved | `polyflow-ui.js` and `polyflow-ui.css` at the top of the app, in any case, as a file or as a folder: the phone's own (§8.7) |
 | Entry | one of the files, and an `.html` |
 | Domains | 10; a hostname, optionally led by `*.`; lowercased; no scheme, port, path or credentials; no IP address; nothing local or private (`localhost`, `.local`, `.internal`, `.lan`, `.home`, `.corp`, `.arpa`, tailnet names, and the like) |
 | Stored data | JSON; 64 KB a value, 200 keys and 1 MB an app; a key is 1–128 of letters, digits, `.`, `-`, `_`, `:` and does not start with `.` or `-` |
@@ -491,6 +493,10 @@ no connections, no frames, no workers, no plugins, no form posts, no `<base>`,
 no `eval`. An SVG with anything in it that could run is not written to the
 folder at all, since opened as a document it would be a page without the
 policy.
+
+**With the UI runtime beside it.** After the app's own files, the phone writes
+`polyflow-ui.js` and `polyflow-ui.css` into the folder from its own bundle
+(§8.7). A file of the app's with either name is never fetched or written.
 
 **With only the domains the person allowed.** A manifest *asks* for domains.
 Before an app first runs, and again when a new version names a domain not yet
@@ -534,6 +540,16 @@ for an app to call; the phone does the calling.
 | `polyflow.ask(prompt)` | one text answer from the agent that built the app |
 | `polyflow.app.info()` | `{id, name, version, theme}` |
 | `polyflow.close()` | closes the app |
+
+The same script tells the page how the phone looks, before the page's first
+byte and again whenever it changes: the theme as `data-theme="light"` or
+`"dark"` on `<html>` (with `color-scheme` to match), and the edges under the
+phone's own furniture as `--polyflow-safe-top`, `-right`, `-bottom` and
+`-left`, in pixels. The top is always 0, since the phone's bar is above the
+page. A `polyflowlook` event on `document` says when they change. What is sent
+is one of two words and four whole numbers (`lookScript`), so there is nothing
+in it for a page to have steered. Any page may style by these; the UI runtime
+does so on its own.
 
 A message is at most 80 KB, is acted on only if it came from one of the app's
 own pages, and names one of exactly these methods with exactly these fields;
@@ -611,6 +627,11 @@ Stated plainly, because the isolation is the feature.
   the phone knows the conversation by has been read in the source, not
   observed.
 
+- **An app built on the UI runtime needs a phone that has it.** The host does
+  not know what build the phone is. An app that links `polyflow-ui.js`, opened
+  on a build from before §8.7, finds no such file and draws nothing. Update
+  the phone before the host.
+
 ### 8.6 Where the rules are tested
 
 `__tests__/unit/app-*.test.ts`: domain cleaning and matching (look-alike hosts,
@@ -621,3 +642,151 @@ context), `ask`, and the manifest. `scripts/plugin-api-check.py` exercises the
 host: the tools against a fake Hermes context, every limit, the per-profile
 separation, the routes and the data store. `host/bundle/test_bundle.py` holds
 the toolset lists and what `tools.py` may import.
+`__tests__/unit/app-ui-runtime.test.ts` holds the UI runtime (§8.7).
+
+### 8.7 The UI runtime
+
+So that apps look alike, and like the rest of Polyflow, the phone puts a
+component library beside every app: `polyflow-ui.js` and `polyflow-ui.css`.
+An app links them and writes its interface with them. It is the default way
+to build — `app_create`'s description says so and shows a whole app — and it
+is optional: a page of plain HTML, CSS and JavaScript runs as before.
+
+**What is in it.** One classic script and one stylesheet, built by
+`scripts/build-app-ui.mjs` (run it with `node`; `--check` compares instead of
+writing) and committed under `assets/app-ui/`:
+
+| | |
+|---|---|
+| `@polyflowrobotics/ui-components` 0.0.9 | the components, from npm as published |
+| React 19 and ReactDOM | what the components are written in |
+| `htm` | markup without JSX or a build step |
+| a chosen set of Font Awesome Free icons | for the components' `icon` props; the library exports none |
+| `scripts/app-ui/entry.mjs`, `base.css` | the globals, the theme, four helpers, and a few layout classes |
+
+`assets/app-ui/THIRD_PARTY.md` says whose code that is and under what licence.
+
+**What a page gets.** Globals, set by the time the app's own script runs:
+
+| Global | Is |
+|---|---|
+| `html` | `htm` bound to `React.createElement`: ``html`<${Button} onPress=${save}>Save<//>` `` |
+| `React`, `ReactDOM` | React 19; `ReactDOM` is `{ createRoot, createPortal, flushSync }` |
+| `PolyflowUI` | the library's exports |
+| `PolyflowIcons` | icon definitions, `PolyflowIcons.trash` |
+| `PolyflowApp` | `mount(App)`, `useStored(key, initial)`, `useOverlayState()`, `useToast()`, `useTheme()`, `version`, `versions` |
+
+and classes: `pf-page`, `pf-stack`, `pf-row`, `pf-grow`, `pf-title`, `pf-muted`.
+`useStored` is React state kept through `polyflow.storage` (§8.4).
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="polyflow-ui.css">
+</head>
+<body>
+<div id="root"></div>
+<script src="polyflow-ui.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
+```
+
+```js
+const { Button, Card } = PolyflowUI;
+
+function App() {
+  const [count, setCount, ready] = PolyflowApp.useStored('count', 0);
+
+  return html`
+    <main class="pf-page">
+      <${Card} className="">
+        <div class="pf-title">${ready ? count : '…'}</div>
+        <${Button} variant="primary" onPress=${() => setCount(count + 1)}>One more<//>
+      <//>
+    </main>`;
+}
+
+PolyflowApp.mount(App);
+```
+
+**The theme and the edges.** The library themes by a class on an ancestor
+(`.theme-dark *`). The runtime puts `theme-light` or `theme-dark` on `<html>`
+from the `data-theme` the bridge wrote (§8.4), as its script loads — in the
+`<head>`, so before anything is painted — and again on `polyflowlook`. Opened
+somewhere with no bridge, it goes by `prefers-color-scheme`. Its stylesheet
+gives `body` the theme's background and text colour and pads it by
+`--polyflow-safe-*`, falling back to `env(safe-area-inset-*)`.
+
+**How the phone carries it.** As two Metro assets with an extension of their
+own, `.appui` (`metro.config.js`), not as JavaScript: a megabyte of someone
+else's code inside the app's bundle would make it a fifth larger, in every
+install and every update of the bundle, and is of no use to it. As assets
+the files are in a store build, in an over-the-air update and on a development
+server alike, and nothing reads them until an app is opened
+(`platform/app-ui.ts`). The two have different base names because Android
+keeps an asset under its name without the extension.
+
+On first use the phone fetches each file through `expo-asset`, checks its
+size and sha256 against the ones this build was made with
+(`apps/ui-runtime.ts`), and keeps it under its hash in the cache directory;
+after that the name is the proof, as for an app's own blobs. Each time an app
+is laid out the two files are copied into its run folder, last. If they cannot
+be had, an app that does not link them runs anyway and one that does is not
+run, with a sentence saying why.
+
+**Whose names they are.** `polyflow-ui.js` and `polyflow-ui.css` at the top of
+an app are reserved, in any case, as a file or as a folder. The host refuses
+them when the agent builds (`apps.py`), with a refusal that points at
+`app_ui_reference`. The phone does not trust that: a file of the app's under
+either name is not fetched and not written, and the runtime is written after
+everything else (`apps/ui.ts`, `platform/app-cache.ts`). A page in a folder
+links `../polyflow-ui.js`; a file of that name deeper in the app shadows
+nothing and is the app's own.
+
+**No wall moved.** The policy (§8.3) is unchanged. The runtime is a script in
+the app's own folder, which the policy already allowed, and it runs with
+exactly an app's rights: it is not trusted by the phone and holds nothing an
+app does not. What the library needed that the policy forbids was solved in
+the build, which fails rather than ship it:
+
+- The stylesheet `@import`s a font from Google. The import is cut and the
+  phone's interface font is named instead; no font file is carried.
+- No `eval`, `new Function`, worker, dynamic `import()`, `fetch`,
+  `XMLHttpRequest`, `WebSocket` or beacon appears in the script.
+- The components add `<style>` elements and inline styles to the page (Font
+  Awesome's stylesheet, for one), which `'unsafe-inline'` for styles already
+  allowed.
+
+**What the agent is told.** `app_create`'s description carries the setup, one
+complete app, the component names and the half-dozen rules a model gets wrong
+(`onPress`, `isDisabled`, `variant`). The rest is `app_ui_reference`: with no
+argument an overview, with a component's name its props and an example. Both
+come from `host/polyflow_agents_push/ui_reference.py`, which the build writes
+from the package's published type declarations and
+`scripts/app-ui/reference.mjs`. Only what version 0.0.9 on npm exports is
+documented, and where its code does less than its declarations say, the
+reference says what it does: an `Alert`'s `variant` has no effect, a `Switch`
+takes its text as children and ignores `label`, `AutoComplete` draws nothing,
+a `ToggleButton` does not report its state, a `SearchField` cannot be given a
+value. A toast's `description` is set as HTML by the library; the reference
+says to keep outside text out of it.
+
+**Where it is tested.** `__tests__/unit/app-ui-runtime.test.ts` rebuilds and
+compares the committed files, checks their hashes and versions, and runs the
+script in a jsdom page with the real bridge: the example from the tool's
+description, the demo app, and every example in the reference. jsdom has no
+policy and no layout. `scripts/app-ui-smoke.mts` does the same in headless
+Chrome from a `file://` folder laid out as the phone lays one out, under the
+real policy, and fails on any policy violation, console error or request
+outside the folder; it is run by hand, since CI has no browser.
+
+**What is not known.** Neither test is a phone. Not established: that the two
+web views load a megabyte script from `file://` quickly enough to be pleasant;
+that `expo-asset` delivers an `.appui` asset in Expo Go, in a store build and
+after an update on both platforms (the export contains them; nothing has
+fetched one on a device); how the components feel under a finger — they were
+drawn for a desktop, and their touch targets are small; and how any of it
+looks on a phone's screen and fonts.

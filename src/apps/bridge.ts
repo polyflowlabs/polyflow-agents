@@ -243,6 +243,31 @@ export function createFloodGate(now: () => number = Date.now, limit = MAX_MESSAG
   }
 }
 
+/** How the phone looks around an app's page: its theme, and how much of each edge is not the page's to draw on. */
+export interface AppLook {
+  theme: 'light' | 'dark'
+  /** Points of each edge under the phone's own furniture — the home indicator, a camera cutout. */
+  top?: number
+  right?: number
+  bottom?: number
+  left?: number
+}
+
+/**
+ * The script that tells the page how the phone looks.
+ *
+ * Run with the bridge before the page's first byte, and again whenever the
+ * theme or the insets change. It carries a theme that is one of two words
+ * and four whole numbers, each rebuilt here from what it was given, so
+ * nothing in it is text of anyone's choosing.
+ */
+export function lookScript(look: AppLook): string {
+  const edge = (value: number | undefined) => (typeof value === 'number' && Number.isFinite(value) ? Math.min(500, Math.max(0, Math.round(value))) : 0)
+  const safe = { theme: look.theme === 'dark' ? 'dark' : 'light', top: edge(look.top), right: edge(look.right), bottom: edge(look.bottom), left: edge(look.left) }
+
+  return `(function(){try{window.__polyflowLook&&window.__polyflowLook(${JSON.stringify(safe)})}catch(e){}})();true;`
+}
+
 /**
  * The question as the agent receives it.
  *
@@ -282,6 +307,11 @@ export function askPrompt(appName: string, prompt: string): string {
  * them and one being steered would. A page can sometimes get them back
  * from a fresh frame, so this is a lowered fence and is described as one
  * (§8.5).
+ *
+ * Last, it is how the page learns how the phone looks (`lookScript`): the
+ * theme goes on `<html>` as `data-theme`, and the edges the page should keep
+ * clear as `--polyflow-safe-top`, `-right`, `-bottom` and `-left`. Any page
+ * may style by them; the UI runtime (§8.7) does so on its own.
  */
 export const APP_BRIDGE_SCRIPT = `(function(){
   if (window.polyflow) return;
@@ -329,5 +359,54 @@ export const APP_BRIDGE_SCRIPT = `(function(){
   for (var j = 0; j < media.length; j++) {
     try { Object.defineProperty(navigator, media[j], { value: undefined, writable: false, configurable: false }); } catch (error) {}
     try { Object.defineProperty(Object.getPrototypeOf(navigator), media[j], { value: undefined, writable: false, configurable: false }); } catch (error) {}
+  }
+  // How the phone looks: its theme and the edges to keep clear. Kept, and
+  // written again when the document has an element to write on; called with
+  // nothing, it writes what it was last told.
+  var look = null;
+  var sides = ['top', 'right', 'bottom', 'left'];
+  Object.defineProperty(window, '__polyflowLook', { value: function (next) {
+    try {
+      if (next && typeof next === 'object') look = next;
+      if (!look || typeof document === 'undefined' || !document.documentElement) return;
+      var root = document.documentElement;
+      if (look.theme === 'dark' || look.theme === 'light') {
+        root.setAttribute('data-theme', look.theme);
+        root.style.colorScheme = look.theme;
+      }
+      for (var s = 0; s < sides.length; s++) {
+        var size = Number(look[sides[s]]);
+        if (size >= 0 && size <= 500) root.style.setProperty('--polyflow-safe-' + sides[s], size + 'px');
+      }
+      if (typeof document.dispatchEvent === 'function' && typeof Event === 'function') document.dispatchEvent(new Event('polyflowlook'));
+    } catch (error) {}
+  } });
+  // An app is a screen, not a page to be read: it does not zoom. A double tap
+  // on a button would otherwise magnify the page under the finger. The page's
+  // own viewport tag is replaced, since the last one wins and the agent may
+  // have written one that allows scaling; the touch rule is what stops the
+  // double tap and the pinch where the engine ignores the tag.
+  if (typeof document !== 'undefined') {
+    var still = function () {
+      try {
+        var head = document.head || document.documentElement;
+        if (!head) return;
+        var old = document.querySelectorAll('meta[name="viewport"]');
+        for (var k = 0; k < old.length; k++) { if (old[k].parentNode) old[k].parentNode.removeChild(old[k]); }
+        var meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+        head.appendChild(meta);
+        var style = document.createElement('style');
+        style.textContent = 'html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%}';
+        head.appendChild(style);
+      } catch (error) {}
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { still(); window.__polyflowLook(); });
+    else still();
+    var pinch = ['gesturestart', 'gesturechange', 'gestureend'];
+    for (var g = 0; g < pinch.length; g++) {
+      document.addEventListener(pinch[g], function (event) { event.preventDefault(); }, { passive: false });
+    }
   }
 })();true;`
