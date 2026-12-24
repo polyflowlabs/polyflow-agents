@@ -242,6 +242,43 @@ def wire() -> None:
         welcome = json.loads(ws.receive_text())
         check("version 1 devices remain supported", welcome["type"] == "welcome" and welcome["v"] == 1)
 
+    # Speech in parts: the first sentence on its own, the rest in runs.
+    from polyflow_agents_push_plugin.charm import protocol as proto
+
+    long = "It is 3.5 degrees out. " + "Rain is likely later today. " * 12
+    parts = proto.speech_parts(long)
+    check("speech is split at sentence ends, the first alone", parts[0] == "It is 3.5 degrees out." and len(parts) > 2)
+    check("the parts are the whole text", " ".join(parts) == " ".join(long.split()))
+    check("no part is long", all(len(p) <= proto.SAY_PART_CHARS for p in parts))
+    check("each part is ready before the last has played: at most twice its length", all(len(b) <= 2 * len(a) for a, b in zip(parts, parts[1:])))
+    check("closing quotes stay with their sentence", proto.speech_parts('He said "go." Then he left.') == ['He said "go."', "Then he left."])
+    runs = proto.speech_parts(long, streamed=True)
+    check("a streamed voice gets long runs: fewer parts, none over the limit, the same text", len(runs) < len(parts) and all(len(p) <= proto.SAY_PART_CHARS for p in runs) and " ".join(runs) == " ".join(long.split()))
+    check("one sentence is one part, and nothing is none", proto.speech_parts("Two meetings.") == ["Two meetings."] and proto.speech_parts(" ") == [])
+
+    with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "v": 2, "device_id": "sim", "token": "t0k", "say_parts": True}))
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "am_fenrir"}))
+        first, _ = recv_until(ws, "say.start")
+        first_end, _ = recv_until(ws, "say.end")
+        second, _ = recv_until(ws, "say.start")
+        second_end, _ = recv_until(ws, "say.end")
+        check("a device that takes parts gets one clip a sentence", first["part"] == 0 and second["part"] == 1)
+        check("and is told which is the last", first_end.get("more") is True and second_end.get("more") is False)
+        # A streamed voice: its sound comes as several short clips a sentence.
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "orpheus-leo"}))
+        starts, ends = [], []
+        while not ends or ends[-1].get("more"):
+            start, _ = recv_until(ws, "say.start")
+            end, _ = recv_until(ws, "say.end")
+            starts.append(start)
+            ends.append(end)
+        check("a streamed voice is sent as it is made: several clips, the sample in one run", len(starts) == 3 and [s["part"] for s in starts] == [0, 1, 2])
+        check("as plain sound, and only the last clip says it is the last", all(s["mime"] == "audio/wav" for s in starts) and [e.get("more") for e in ends] == [True, True, False])
+        ws.send_text(json.dumps({"type": "voice.set", "voice": ""}))
+        recv_until(ws, "voice")
+
     r = client.post(f"{PREFIX}/charm/proposals", json={"title": "Package arrived", "urgency": "glance", "dedupe_key": "pkg"})
     check("a proposal posted while nobody is connected is queued", r.status_code == 200 and r.json()["card"]["tier"] == "glance")
 
@@ -249,6 +286,42 @@ def wire() -> None:
         ws.send_text(json.dumps({"type": "hello", "v": 2, "device_id": "sim", "token": "t0k", "fw": "test"}))
         welcome = json.loads(ws.receive_text())
         check("hello is answered with welcome", welcome["type"] == "welcome" and welcome["v"] == 2)
+
+        # A watch may choose its voice from the ones on offer.
+        ids = [v["id"] for v in welcome.get("voices") or []]
+        check("welcome lists the voices on offer, none chosen yet", "am_michael" in ids and welcome.get("voice") == "")
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "am_michael"}))
+        chosen, _ = recv_until(ws, "voice")
+        check("choosing a voice is confirmed", chosen["voice"] == "am_michael")
+        _, seen = recv_until(ws, "say.end")
+        check("and a sample is spoken, outside any turn", "say.start" in seen and ("bytes", 0x03) in seen and "turn" not in seen)
+        check("the choice is kept with the device", store.load_config()["devices"]["sim"].get("voice") == "am_michael")
+        check("and its token is untouched", store.load_config()["devices"]["sim"].get("token") == "t0k")
+        # And its model, from the ones the host offers (§4.3).
+        offered = welcome.get("models") or []
+        check("welcome lists the models on offer, none chosen yet", [m["name"] for m in offered] == ["small-1", "large-1", "pricey-1"] and welcome.get("model") == "")
+        large = offered[1]["id"]
+        ws.send_text(json.dumps({"type": "model.set", "model": large}))
+        moved, _ = recv_until(ws, "model")
+        check("choosing a model is confirmed", moved["model"] == large and "error" not in moved)
+        check("the choice is kept with the device", store.load_config()["devices"]["sim"].get("model") == large)
+        ws.send_text(json.dumps({"type": "model.set", "model": offered[2]["id"]}))
+        kept, _ = recv_until(ws, "model")
+        check("a model the host will not switch to is refused with why, and the choice stands", kept["model"] == large and "confirming" in kept.get("error", ""))
+        ws.send_text(json.dumps({"type": "model.set", "model": "nobody --provider none"}))
+        kept, _ = recv_until(ws, "model")
+        check("so is one that was never offered", kept["model"] == large and kept.get("error"))
+        ws.send_text(json.dumps({"type": "model.set", "model": ""}))
+        back, _ = recv_until(ws, "model")
+        check("the host's own model can be chosen again", back["model"] == "" and "model" not in store.load_config()["devices"]["sim"])
+
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "nobody"}))
+        refused, _ = recv_until(ws, "error")
+        still, _ = recv_until(ws, "voice")
+        check("an unknown voice is refused, and the choice stands", refused["code"] == "voice" and still["voice"] == "am_michael")
+        ws.send_text(json.dumps({"type": "voice.set", "voice": ""}))
+        recv_until(ws, "say.end")
+        check("an empty choice goes back to the host's voice", "voice" not in store.load_config()["devices"]["sim"])
 
         ws.send_text(json.dumps({"type": "state", "raised": True}))
         card, _ = recv_until(ws, "card")
@@ -502,6 +575,16 @@ def client() -> None:
         resumed_rpc, resumed_prompt = list(seen["rpc"]), dict(seen.get("prompt", {}))
         await restarted.close()
 
+        # Left behind: closed on the host, and the next turn creates another.
+        restarted = hermes.HermesClient(config, sessions={"charm:sim": "st-1"}, remember=remembered.__setitem__)
+        await restarted.open_session("charm:sim")
+        seen["rpc"].clear()
+        await restarted.start_over("charm:sim")
+        await restarted.open_session("charm:sim")
+        over_rpc = list(seen["rpc"])
+        check("starting over closes the old session and creates a new one", over_rpc == ["session.close", "session.create"])
+        await restarted.close()
+
         # A saved session the host no longer has: start a new one, and save it.
         restarted = hermes.HermesClient(config, sessions={"charm:sim": "gone"}, remember=remembered.__setitem__)
         seen["rpc"].clear()
@@ -534,6 +617,72 @@ def client() -> None:
     check("the resumed turn runs in the runtime id resume returned", resumed_prompt.get("session_id") == "rt-2")
     check("a saved session the host lost falls back to a new one", fallback_rpc[:3] == ["session.resume", "session.create", "prompt.submit"])
     check("the new session is saved for next time", remembered == {"charm:sim": "st-1"})
+
+
+def context() -> None:
+    """Instructions once per session, and a new session after hours of silence."""
+    import asyncio
+
+    from polyflow_agents_push_plugin.charm import bridge as bridge_mod, context as context_mod, gate as gate_mod, hermes, store
+
+    store.context_path().unlink(missing_ok=True)
+    now = [1_000_000.0]
+
+    class Host(hermes.FakeHermes):
+        def __init__(self):
+            super().__init__(delay=0)
+            self.session, self.prompts, self.answer = 1, [], '{"short": "Yes.", "full": "Yes."}'
+
+        async def open_session(self, conversation):
+            return f"s{self.session}"
+
+        async def start_over(self, conversation):
+            self.session += 1
+
+        async def run_turn(self, conversation, text, images, listener):
+            self.prompts.append(text)
+            return self.answer
+
+    class Transport:
+        async def send_text(self, text):
+            pass
+
+        async def send_bytes(self, data):
+            pass
+
+    host = Host()
+
+    def build():
+        return bridge_mod.Bridge(host, gate_mod.Gate({}), require_token=False, context=context_mod.Context(clock=lambda: now[0]))
+
+    async def turn(bridge):
+        device = bridge_mod.Device("sim", Transport())
+        await bridge._run_turn(device, "hello")
+        await device.speech
+        return host.prompts[-1].startswith(bridge_mod.RESPONSE_FORMAT)
+
+    async def scenario():
+        bridge = build()
+        first = await turn(bridge)
+        check("a session from before records were kept is left behind", host.session == 2)
+        check("the first turn carries the instructions, the next a reminder", first and not await turn(bridge) and host.prompts[-1].startswith(bridge_mod.RESPONSE_REMINDER))
+        bridge = build()
+        check("a restart does not repeat them", not await turn(bridge) and host.session == 2)
+        host.answer = "Just words."
+        await turn(bridge)
+        host.answer = '{"short": "Yes.", "full": "Yes."}'
+        check("a reply in the wrong form gets them again", await turn(bridge) and not await turn(bridge))
+        again = [await turn(bridge) for _ in range(context_mod.REPEAT_EVERY)]
+        check("and so does every twentieth turn", again.count(True) == 1)
+        host.session = 7
+        check("a session the host replaced is told afresh", await turn(bridge))
+        now[0] += 3 * 3600
+        check("three hours on, it is the same session", not await turn(bridge) and host.session == 7)
+        now[0] += 5 * 3600
+        check("five hours on, a new one, with the instructions", await turn(bridge) and host.session == 8)
+
+    asyncio.run(scenario())
+    store.context_path().unlink(missing_ok=True)
 
 
 def responses() -> None:
@@ -590,6 +739,11 @@ def responses() -> None:
     frame, spoken = asyncio.run(scenario(json.dumps({"short": "Clear and 39.", "full": full, "widget": weather})))
     check("a weather widget is sent, with a condition the watch can draw",
           frame["widget"] == {"kind": "weather", "temp": "39°", "condition": "cloudy", "high": "52°", "place": "Atlanta"})
+    unfilled = {**weather, "temp": "<degrees now>°"}
+    frame, spoken = asyncio.run(scenario(json.dumps({"short": "Clear.", "full": full, "widget": unfilled})))
+    check("a weather widget with no temperature in it is left out", "widget" not in frame)
+    check("the reply instructions hold no weather a model could repeat",
+          not any(c.isdigit() for c in bridge_mod.RESPONSE_FORMAT.split('"weather"')[1].split("}")[0]))
     frame, spoken = asyncio.run(scenario(json.dumps(
         {"short": "About three hours.", "full": full, "widget": {"kind": "stat", "value": "3h 12m", "label": "to boarding"}})))
     check("a figure widget is sent", frame["widget"] == {"kind": "stat", "value": "3h 12m", "label": "to boarding"})
@@ -606,6 +760,63 @@ def responses() -> None:
     frame, spoken = asyncio.run(scenario("The agent returned plain text."))
     check("malformed model output is reported while preserving the answer",
           "couldn't" in spoken and frame["full_text"] == "The agent returned plain text.")
+
+
+def weather_tool() -> None:
+    """The charm profile's own plugin, against canned Open-Meteo replies."""
+    print("weather")
+    folder = PLUGIN / "charm" / "plugins" / "charm_weather"
+    spec = importlib.util.spec_from_file_location("charm_weather", folder / "__init__.py", submodule_search_locations=[str(folder)])
+    plugin = importlib.util.module_from_spec(spec)
+    sys.modules["charm_weather"] = plugin
+    spec.loader.exec_module(plugin)
+    tools = {}
+
+    class Context:
+        def register_tool(self, **tool):
+            tools[tool["name"]] = tool
+
+    plugin.register(Context())
+    check("the plugin registers one tool, weather", list(tools) == ["weather"])
+
+    places = [
+        {"name": "Portland", "admin1": "Oregon", "country": "United States", "country_code": "US", "latitude": 45.5, "longitude": -122.6},
+        {"name": "Portland", "admin1": "Maine", "country": "United States", "country_code": "US", "latitude": 43.6, "longitude": -70.2},
+    ]
+    hours = [f"2026-12-15T{h:02d}:00" for h in range(24)] + [f"2026-12-16T{h:02d}:00" for h in range(24)]
+    asked = []
+
+    def fetch(url, params):
+        asked.append((url, params))
+        if "geocoding" in url:
+            return {"results": places if params["name"] == "Portland" else []}
+        return {
+            "current": {"time": "2026-12-15T09:15", "temperature_2m": 58.3, "apparent_temperature": 57.5, "weather_code": 51, "wind_speed_10m": 6.6},
+            "hourly": {"time": hours, "temperature_2m": [50.0] * 48, "weather_code": [3] * 48, "precipitation_probability": [None] * 48},
+            "daily": {"time": ["2026-12-15", "2026-12-16"], "temperature_2m_max": [58.8, 42.2], "temperature_2m_min": [32.3, 31.0],
+                      "weather_code": [53, 73], "precipitation_probability_max": [65, 1]},
+        }
+
+    run = lambda **args: json.loads(tools["weather"]["handler"](args, fetch=fetch, task_id="t"))
+    report = run(place="Portland, ME")
+    check("a state picks between places of one name",
+          report["place"] == "Portland, Maine, United States" and asked[-1][1]["latitude"] == 43.6)
+    check("now is in whole degrees, with a condition the watch can draw",
+          report["now"]["temp"] == "58°" and report["now"]["condition"] == "rain" and report["now"]["sky"] == "light drizzle")
+    check("today and the days after are told apart",
+          report["today"]["high"] == "59°" and [d["date"] for d in report["next_days"]] == ["2026-12-16"])
+    check("the hours start from now", report["next_hours"][0].startswith("10:00 50° overcast, rain 0%") and len(report["next_hours"]) == 12)
+    before = len(asked)
+    run(place="Portland, ME")
+    check("asked again soon, it answers from what it has", len(asked) == before)
+    check("a place that is not where it was said to be is an error", "error" in run(place="Portland, France"))
+    check("no place is an error", "error" in run(place=" , "))
+
+    def down(_url, _params):
+        raise OSError("down")
+
+    failed = json.loads(tools["weather"]["handler"]({"place": "Oslo"}, fetch=down))
+    check("when the service is down it says not to guess", "do not guess" in failed["error"])
 
 
 def silence() -> None:
@@ -808,7 +1019,9 @@ def main() -> int:
     rules()
     wire()
     questions()
+    context()
     responses()
+    weather_tool()
     silence()
     moments()
     standing()

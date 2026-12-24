@@ -229,12 +229,13 @@ caption and speech behavior. Update the bridge before updating a device.
 
 | Frame | When |
 |---|---|
-| `hello {v, device_id, fw, battery, charging}` | On connect. The bridge registers it in `devices.py` as `kind: "charm"` |
+| `hello {v, device_id, fw, battery, charging, say_parts?}` | On connect. `say_parts: true` says it can play a reply's speech as several clips, one after the other. The bridge registers it in `devices.py` as `kind: "charm"` |
 | `state {raised, charging, battery, dnd}` | On change. `raised` comes from the IMU (§5.4) |
 | `ptt.start {sample_rate: 16000, channels: 1}` then binary PCM, then `ptt.end` | Held talk |
 | `ptt.cancel` | Released too early, or swiped away |
 | `card.action {card_id, action}` | Tap on a card button (`approve`, `deny`, `more`, `done`, `snooze`) |
 | `card.seen {card_ids}` | Cards actually shown on a raised, lit screen. This feeds the gate |
+| `voice.set {voice}` | The wearer chose a voice from the ones `welcome` offered; `""` is the host's own. The bridge keeps it with the device, answers `voice`, and says a sample line in it |
 | `snap.start {card_id?}` then binary JPEG, then `snap.end` | A camera still. The bridge queues it as an image attachment on the next turn, so "what is this?" plus a photo is one turn |
 
 **Bridge → device**
@@ -242,9 +243,76 @@ caption and speech behavior. Update the bridge before updating a device.
 | Frame | Meaning |
 |---|---|
 | `turn {state: listening\|thinking\|speaking\|done\|error, text?, full_text?, widget?}` | Drives the avatar and caption; `full_text` contains the expanded reply. `widget` is drawn in place of the caption: `{kind: weather, temp, condition, high?, low?, place?}` with `condition` one of clear, cloudy, rain, snow, storm, fog, or `{kind: stat, value, label?}`. A device that does not know a widget ignores it |
-| `say {mime, bytes}` (binary, chunked) | TTS of the reply. MP3, which `esp_audio_codec` decodes |
+| `say.start {mime, bytes, part}`, binary chunks, `say.end {more}` | TTS of the reply. MP3, which `esp_audio_codec` decodes. To a device that said `say_parts`, a reply is sent sentence by sentence: the first sentence is one clip, so it is heard as soon as it is synthesized, and the rest follow in runs of whole sentences. `part` counts from 0; a clip with `part` 0 (or none) cuts off whatever is playing, a later one plays after it. `more: true` on `say.end` says another part is coming; `turn {state: done}` ends the speech whatever the last `more` said |
 | `card {id, urgency, title, body, actions[], expires_at, source}` | A proactive item or an approval (§5) |
+| `welcome {v, device_id, server_time, accent, voices[], voice, models[], model}` | The answer to `hello`. `voices` is what the wearer may choose between, each `{id, name}`, empty when the host has no speech service of its own; `voice` is this device's choice, `""` for the host's own. `models` and `model` are the same for the model that answers (§4.3) |
+| `voice {voice}` | The choice as it now stands, after a `voice.set`: the new one, or the old one if that voice is not on offer |
 | `card.revoke {id}` | Resolved elsewhere (for example on the phone) or expired. Mirrors the data-only `resolved` push the app already gets |
+
+### 4.2 Voices
+
+Hermes speaks in one voice per profile, set under `tts:` in that profile's
+config, and `/api/audio/speak` takes no voice. So a device that has chosen a
+voice is spoken to by the host's own speech service directly
+(`charm/voices.py`): Kokoro behind a small local server, `POST
+/speak?voice=<id>` with the text as the body and MP3 back, at
+`http://127.0.0.1:8880` unless `config.json` says otherwise (`"voices":
+{"url": …}`). The bridge offers a short curated list of what that service
+has. The choice is per device, kept beside its token in `config.json`. A
+device that has not chosen, a host without the service, and any failure of it
+all fall back to Hermes's voice. The additions are optional fields and
+frames, so the protocol version is unchanged: an older device ignores them.
+
+A second service may be offered beside it for voices that sound more natural
+and cost more to make: Orpheus, whose model runs only a little faster than
+speech. Its voices have ids beginning `orpheus-`. Nothing waits for a whole
+sentence of it: `POST /stream?voice=<name>` (at `http://127.0.0.1:8881`, or
+`"voices": {"stream_url": …}`) answers with raw 16-bit mono sound at 24 kHz
+as it is made, with the silence before the first word and after the last
+already removed. The bridge sends that on as short WAV clips, the first
+about half a second and the rest as they arrive, over the same `say.start` / `say.end {more}` frames as speech in
+parts, so the device plays them end to end and needs to know nothing new. It
+is used only for a device that said `say_parts`. The text goes to it in
+long runs of whole sentences, not first sentence first, since each new run
+costs a pause while the model starts again. If the stream breaks off
+mid-sentence the bridge closes the speech with a moment of silence marked as
+the last part, and does not say the sentence again in another voice.
+
+### 4.3 Models
+
+A device talks in one Hermes session of its own (`charm:<device id>`), and
+that session can be moved to another model the way a chat in the app can:
+`config.set` with `key: "model"`, the argument `/model` takes as its value
+(`<model> --provider <slug>`), and the session's id, without which the call
+would rewrite the profile's default. The bridge (`charm/models.py`) offers up
+to eight in `welcome`, each `{id, name}`: `config.json`'s `"models"` when it
+has one (`[{"model": …, "provider": …, "name": …}]`), and otherwise the
+models of the provider the profile is on. `id` is that `/model` argument, and
+`name` the last part of the model's name, cut to fit.
+
+| Frame | Direction | Meaning |
+|---|---|---|
+| `model.set {model}` | device → bridge | Move this device's conversation to the model with this `id`; `""` goes back to the host's own |
+| `model {model, error?}` | bridge → device | The model the conversation is on now. With `error` (a few words to show), the host would not switch, for example because the model needs confirming, and `model` is the one it was on before |
+
+The choice is per device, kept beside its token in `config.json`. A session
+opened afresh starts on the profile's model, so the bridge puts the choice
+back each time it resumes or creates the device's session. These are
+optional fields and frames: an older device ignores them.
+
+### 4.4 Keeping the conversation small
+
+Everything in a session is sent to the model again with every later turn, so
+the bridge (`charm/context.py`) keeps two things out of it:
+
+- **Repeated instructions.** How to reply (the JSON object, widgets, watches)
+  is given in full on a session's first turn, and as a one-line reminder
+  after that. It is given in full again after a reply that was not in that
+  form, and every 20 turns, since Hermes compresses a long session.
+- **Old conversations.** After four hours without a turn (`config.json`
+  `"fresh_after_hours"`; 0 for never) the next one starts a new session. The
+  old one stays in Hermes's history, and what Hermes keeps in its memory
+  carries over. The device's model choice is put back (§4.3).
 
 ### 4.1 A voice turn, end to end
 
@@ -307,6 +375,21 @@ is a contract, not prose:
 
 `items: []` is the expected and most common answer. `why` is never shown on the
 device. It is logged so a bad interruption can be traced to its reasoning.
+
+It also has a tool of its own, `weather` (`charm/plugins/charm_weather`): now,
+the next 24 hours and 7 days from Open-Meteo, in one call with no key. Without
+it a model searches the web and reads a page, which took 3 to 37 seconds, or
+makes the figures up. It is a separate plugin because Hermes loads plugins per
+profile: this way only the charm profile has the tool. To install it, copy the
+folder into the profile's `plugins/` directory, then:
+
+```sh
+hermes -p charm plugins enable charm_weather --no-allow-tool-override
+```
+
+and set `tools.tool_search.enabled: 'off'` in the profile's `config.yaml`.
+Hermes otherwise keeps plugin tools behind a search step, which costs two more
+model calls, and small models ask a question or guess instead of searching.
 
 ### 5.2 Where proposals come from
 

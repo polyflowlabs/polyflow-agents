@@ -1,0 +1,6 @@
+name: charm_weather
+version: 0.1.0
+description: The weather in one quick call, for the charm profile.
+author: Drew Swinney
+provides_tools:
+  - weather

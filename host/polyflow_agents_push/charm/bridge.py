@@ -9,16 +9,20 @@ dev server, and in the checks.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
 
 from . import protocol, store, triage
 from .gate import Gate, Proposal
 from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
+from .context import Context
+from .models import Models, split_id
+from .voices import SAMPLE, STREAM_RATE, Voices
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +38,13 @@ RESPONSE_FORMAT = (
     'after it, and no Markdown around it. It has two string fields, "short" and "full". '
     '"short" must be a conversational, self-contained spoken answer of about 15 words or '
     'fewer. "full" must contain the complete answer with any useful details.\n'
+    "For anything that changes (weather, news, scores, prices), look it up with a tool every time "
+    'before answering. If you can\'t, say so in "short"; never guess a figure.\n'
     'Add a third field, "widget", only in two cases. When the answer is the weather now: '
-    '{"kind": "weather", "temp": "39°", "condition": "clear", "high": "52°", "low": "31°", '
-    '"place": "Atlanta"}, where "condition" is one of clear, cloudy, rain, snow, storm or fog. '
+    # No real figures here: small models gave the example's back as the weather.
+    '{"kind": "weather", "temp": "<degrees now>°", "condition": "<condition>", '
+    '"high": "<today\'s high>°", "low": "<today\'s low>°", "place": "<city>"}, filled in from what '
+    'the tool returned, where "condition" is one of clear, cloudy, rain, snow, storm or fog. '
     'When the answer is one number or short figure: {"kind": "stat", "value": "3h 12m", '
     '"label": "until your flight"}, with "value" at most 8 characters. For any other answer, '
     'leave "widget" out.\n'
@@ -45,6 +53,11 @@ RESPONSE_FORMAT = (
     'having happened, complete enough to act on without this conversation", "days": 7}, and say '
     'in "short" that you will let them know. When they ask you to stop watching something, '
     'add "unwatch" with a few words naming it.'
+)
+# What every later turn in a session carries instead (context.py).
+RESPONSE_REMINDER = (
+    '(Reply in the same form as before: one JSON object with "short" and "full", and "widget", '
+    '"watch" or "unwatch" only where they apply. Look up anything that changes; never guess it.)'
 )
 WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
 
@@ -118,7 +131,7 @@ def _widget(raw: Any) -> Optional[Dict[str, str]]:
         value = raw.get(key)
         return str(value).strip()[:limit] if isinstance(value, (str, int, float)) else ""
 
-    if raw.get("kind") == "weather" and field("temp", 8):
+    if raw.get("kind") == "weather" and any(c.isdigit() for c in field("temp", 8)):
         condition = field("condition", 12).lower()
         widget = {
             "kind": "weather",
@@ -189,6 +202,7 @@ class Device:
         self.images: List[bytes] = []
         self.turn: Optional[asyncio.Task] = None
         self.speech: Optional[asyncio.Task] = None
+        self.say_parts = False
         self.lock = asyncio.Lock()
 
     async def send(self, kind: str, **fields: Any) -> None:
@@ -214,8 +228,19 @@ class Bridge:
         accent: str = "#7C5CFF",
         require_token: bool = True,
         facts: Callable[[], Awaitable[str]] = _sweep_facts,
+        voices: Optional[Voices] = None,
+        models: Optional[List[Dict[str, Any]]] = None,
+        context: Optional[Context] = None,
     ) -> None:
         self.hermes = hermes
+        # The models a device may move its conversation between (§4.3);
+        # `models` is the list to offer in place of what the host reports.
+        self.models = Models(hermes, models)
+        hermes.session_model = self._session_model
+        # What each conversation's session has been told, and when it last spoke.
+        self.context = context or Context()
+        # The voices a device may choose between; None is Hermes's voice only.
+        self.voices = voices
         self.gate = gate
         self.device_tokens = device_tokens or {}
         self.accent = accent
@@ -465,15 +490,26 @@ class Bridge:
                 "fw": protocol.opt_str(hello, "fw", 32),
             }
         )
+        # It can play a reply's speech as several clips, one after the other.
+        device.say_parts = bool(hello.get("say_parts"))
         self.devices[device.id] = device
         logger.info("[charm] %s connected (fw %s)", device.id, device.state.get("fw"))
 
+        # The voices on offer, and this device's choice ("" is the host's own).
+        offered = await self.voices.offered() if self.voices else []
+        chosen = self.voices.chosen(device.id) if self.voices else ""
+        models = await self.models.offered()
+        model = self.models.chosen(device.id)
         await device.send(
             "welcome",
             v=version,
             device_id=device.id,
             server_time=int(time.time()),
             accent=self.accent,
+            voices=offered,
+            voice=chosen if any(v["id"] == chosen for v in offered) else "",
+            models=models,
+            model=model if any(m["id"] == model for m in models) else "",
         )
         await self.flush(device)
 
@@ -544,6 +580,12 @@ class Bridge:
 
         elif kind == "say.stop":
             self._stop_speech(device)
+
+        elif kind == "voice.set":
+            await self._set_voice(device, protocol.opt_str(frame, "voice", 32) or "")
+
+        elif kind == "model.set":
+            await self._set_model(device, protocol.opt_str(frame, "model", 96) or "")
 
         elif kind == "snap.start":
             device.snap = bytearray()
@@ -625,10 +667,24 @@ class Bridge:
 
         await self._await_reply(
             device,
-            lambda listener: self.hermes.run_turn(
-                self._conversation(device), f"{RESPONSE_FORMAT}\n\nUser request:\n{prompt}", images, listener
-            ),
+            lambda listener: self._ask(self._conversation(device), prompt, images, listener),
         )
+
+    async def _ask(self, conversation: str, prompt: str, images: List[bytes], listener: TurnListener) -> str:
+        """One turn, with the instructions in full only if its session has not
+        had them, in a new session if the last turn was hours ago."""
+        if self.context.stale(conversation):
+            await self.hermes.start_over(conversation)
+
+        # Opened first: the host may have lost the session, and a new one has
+        # been told nothing.
+        session = await self.hermes.open_session(conversation)
+        instruct = not self.context.instructed(conversation, session)
+        form = RESPONSE_FORMAT if instruct else RESPONSE_REMINDER
+        reply = await self.hermes.run_turn(conversation, f"{form}\n\nUser request:\n{prompt}", images, listener)
+        self.context.replied(conversation, session, instructed=instruct)
+
+        return reply
 
     def _keep_watches(self, response: Dict[str, Any]) -> None:
         """Start or end the watches a reply asked for (store.py, "Watches")."""
@@ -674,6 +730,7 @@ class Bridge:
             self._keep_watches(response)
         else:
             logger.warning("[charm] agent did not return a valid short and full response")
+            self.context.misread(self._conversation(device))
             short = "I couldn't prepare a short answer. Tap Show more for the response."
             full = reply
 
@@ -771,21 +828,141 @@ class Bridge:
             self.gate.mark(str(card_id), "acted")
             await self._broadcast_revoke(str(card_id))
 
-    async def _speak(self, device: Device, text: str) -> None:
-        try:
-            spoken = await self.hermes.speak(text[:1200])
-        except Exception:
-            logger.warning("[charm] speech failed; caption only", exc_info=True)
-            spoken = None
+    async def _set_voice(self, device: Device, voice: str) -> None:
+        """The device chose a voice ("" for the host's own). Say a line in it."""
+        offered = await self.voices.offered() if self.voices else []
 
+        if voice and not any(v["id"] == voice for v in offered):
+            await device.send("error", code="voice", message="That voice is not available")
+            await device.send("voice", voice=self.voices.chosen(device.id) if self.voices else "")
+            return
+
+        if self.voices:
+            self.voices.choose(device.id, voice)
+        logger.info("[charm] %s chose voice %s", device.id, voice or "(host default)")
+        await device.send("voice", voice=voice)
+
+        # A sample, unless he is in the middle of a turn.
+        if device.turn is None or device.turn.done():
+            self._stop_speech(device)
+            device.speech = asyncio.create_task(self._speak(device, SAMPLE, ends_turn=False))
+
+    def _session_model(self, conversation: str) -> Optional[Tuple[str, str]]:
+        """The model a watch's conversation was moved to, for the host to put
+        back when it opens that session afresh."""
+        if not conversation.startswith("charm:"):
+            return None
+
+        chosen = self.models.chosen(conversation[len("charm:") :])
+
+        return split_id(chosen) if chosen else None
+
+    async def _set_model(self, device: Device, model: str) -> None:
+        """The device chose a model ("" for the host's own): move its
+        conversation there. The host has the last word, and the device is
+        told which model it is on either way."""
+        offered = await self.models.offered()
+        before = self.models.chosen(device.id)
+        before = before if any(m["id"] == before for m in offered) else ""
+        target = model or self.models.own()
+        problem = ""
+
+        if model and not any(m["id"] == model for m in offered):
+            problem = "That model is not available"
+        elif target:
+            try:
+                problem = await self.hermes.set_model(self._conversation(device), *split_id(target))
+            except Exception:
+                logger.warning("[charm] could not switch %s to %s", device.id, target, exc_info=True)
+                problem = "Couldn't switch models"
+
+        if problem:
+            await device.send("model", model=before, error=protocol.clamp_text(problem, 60))
+            return
+
+        self.models.choose(device.id, model)
+        logger.info("[charm] %s chose model %s", device.id, model or "(host default)")
+        await device.send("model", model=model)
+
+    async def _clips(self, device: Device, text: str) -> AsyncIterator[Tuple[str, bytes, bool]]:
+        """The speech for one run of text as (mime, audio, whether it is the
+        last): in the device's chosen voice, or failing that in Hermes's. A
+        streamed voice comes as many short clips, any other as one."""
+        voice = self.voices.chosen(device.id) if self.voices else ""
+        started = False
+
+        if voice:
+            try:
+                if device.say_parts and self.voices.streams(voice):
+                    # Closed here and now if the speech is cut off, not whenever
+                    # the generator happens to be collected.
+                    async with contextlib.aclosing(self.voices.stream(text, voice)) as stream:
+                        async for sound, last in stream:
+                            started = True
+                            yield "audio/wav", pcm_to_wav(sound, STREAM_RATE), last
+                    if started:
+                        return
+                else:
+                    spoken = await self.voices.speak(text, voice)
+                    if spoken:
+                        yield spoken[0], spoken[1], True
+                        return
+            except Exception:
+                logger.warning("[charm] voice %s failed; using the host's", voice, exc_info=True)
+                if started:
+                    return  # half a sentence was heard: do not say it again
+
+        spoken = await self.hermes.speak(text)
         if spoken:
-            mime, audio = spoken
-            await device.send("say.start", mime=mime, bytes=len(audio))
-            for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
-                await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
-            await device.send("say.end")
+            yield spoken[0], spoken[1], True
 
-        await device.send("turn", state="done")
+    async def _speak(self, device: Device, text: str, *, ends_turn: bool = True) -> None:
+        """Say it. To a device that takes speech in parts, sentence by
+        sentence: the first is heard as soon as it is synthesized, and each
+        of the rest is ready before the one before it has finished playing.
+        A streamed voice is sent in shorter parts still, as its sound is made."""
+        text = text[:1200]
+        voice = self.voices.chosen(device.id) if self.voices else ""
+        streamed = bool(voice) and self.voices.streams(voice)
+        parts = protocol.speech_parts(text, streamed=streamed) if device.say_parts else [text]
+        started = time.monotonic()
+        sent = 0
+        more = False
+
+        for index, part in enumerate(parts):
+            heard = False
+
+            try:
+                async with contextlib.aclosing(self._clips(device, part)) as clips:
+                    async for mime, audio, last in clips:
+                        if sent == 0:
+                            logger.info("[charm] %s: first speech after %.1fs (%d parts)", device.id, time.monotonic() - started, len(parts))
+                        await device.send("say.start", mime=mime, bytes=len(audio), part=sent)
+                        for offset in range(0, len(audio), protocol.SAY_CHUNK_BYTES):
+                            await device.send_stream(protocol.BIN_SAY_AUDIO, audio[offset : offset + protocol.SAY_CHUNK_BYTES])
+                        more = not last or index < len(parts) - 1
+                        await device.send("say.end", more=more)
+                        sent += 1
+                        heard = True
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("[charm] speech failed; caption only", exc_info=True)
+                heard = False
+
+            if not heard:
+                break
+
+        if more:
+            # It broke off with the device still waiting: a moment of silence, marked as the last.
+            silence = pcm_to_wav(bytes(640))
+            await device.send("say.start", mime="audio/wav", bytes=len(silence), part=sent)
+            await device.send_stream(protocol.BIN_SAY_AUDIO, silence)
+            await device.send("say.end", more=False)
+
+        if ends_turn:
+            # Also the end of the speech, for a device still waiting on a part.
+            await device.send("turn", state="done")
 
     def _stop_speech(self, device: Device) -> None:
         if device.speech is not None and not device.speech.done():
@@ -916,7 +1093,9 @@ def get_bridge() -> Bridge:
     global _bridge
 
     if _bridge is None:
+        from .context import from_config as context_from_config
         from .hermes import from_config
+        from .voices import from_config as voices_from_config
 
         config = store.load_config()
         tokens = {did: str(d.get("token") or "") for did, d in (config.get("devices") or {}).items()}
@@ -926,6 +1105,9 @@ def get_bridge() -> Bridge:
             device_tokens=tokens,
             accent=str(config.get("accent") or "#7C5CFF"),
             require_token=not config.get("insecure_dev", False),
+            voices=voices_from_config(config),
+            models=config.get("models") if isinstance(config.get("models"), list) else None,
+            context=context_from_config(config),
         )
 
     return _bridge
