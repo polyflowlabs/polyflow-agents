@@ -157,7 +157,7 @@ platform_toolsets:
 VOICE = """tts:
   provider: piper
   piper:
-    voice: en_US-lessac-medium
+    voice: en_US-ljspeech-medium
     voices_dir: /opt/polyflow/voices
 stt:
   provider: local

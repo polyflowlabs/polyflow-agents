@@ -30,9 +30,11 @@ PY
 
 # The voice answers are read aloud in, so speech is made here and not by an
 # online service.
+# LJ Speech is in the public domain; Piper's default voice (lessac) is licensed
+# for research only and must not ship in an image.
 RUN set -eu; mkdir -p /opt/polyflow/voices; \
-    /opt/hermes/.venv/bin/python -m piper.download_voices en_US-lessac-medium --download-dir /opt/polyflow/voices; \
-    test -f /opt/polyflow/voices/en_US-lessac-medium.onnx; chmod -R a+rX /opt/polyflow/voices
+    /opt/hermes/.venv/bin/python -m piper.download_voices en_US-ljspeech-medium --download-dir /opt/polyflow/voices; \
+    test -f /opt/polyflow/voices/en_US-ljspeech-medium.onnx; chmod -R a+rX /opt/polyflow/voices
 
 COPY polyflow_agents_push /opt/polyflow/plugins/polyflow_agents_push
 COPY bundle/agent/start.py /opt/polyflow/start.py

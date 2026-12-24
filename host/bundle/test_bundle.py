@@ -180,6 +180,33 @@ class Wrapper(unittest.TestCase):
             self.assertIn("tts:\n  provider: piper\n", yaml)
             self.assertIn("stt:\n  provider: local\n", yaml)
 
+    def test_speech_uses_a_voice_that_may_be_passed_on(self) -> None:
+        # Piper's default voice, lessac, is licensed for research only.
+        for name in ("agent/Dockerfile", "agent/start.py"):
+            text = (HERE / name).read_text()
+            self.assertIn("en_US-ljspeech-medium", text)
+            self.assertNotIn("lessac-", text)
+
+
+class Images(unittest.TestCase):
+    """What the bundle builds is what is published, under the names it downloads."""
+
+    def test_every_built_service_is_published_under_the_name_it_is_pulled_by(self) -> None:
+        compose = (HERE / "compose.yml").read_text()
+        built = set()
+        for name, body in re.findall(r"^  (\w+):\n((?:    .*\n|\n)+)", compose, re.M):
+            if re.search(r"^    build:", body, re.M):
+                built.add(name)
+                wanted = "image: ${POLYFLOW_IMAGES:-ghcr.io/polyflowlabs/polyflow-host}-%s:${POLYFLOW_VERSION:-latest}" % name
+                self.assertIn(wanted, body, name)
+        workflow = (HERE.parent.parent / ".github" / "workflows" / "host-images.yml").read_text()
+        rows = dict(re.findall(r"- \{ name: (\w+), context: \S+, file: (\S+) \}", workflow))
+        self.assertEqual(set(rows), built)
+        for file in rows.values():
+            self.assertTrue((HERE.parent.parent / file).is_file(), file)
+        wrapper = (HERE / "polyflow-host").read_text()
+        self.assertEqual(set(re.search(r"^ours=\(([^)]*)\)", wrapper, re.M).group(1).split()), built)
+
 
 class WatchDoor(unittest.TestCase):
     """The one request a watch may make, and nothing else."""

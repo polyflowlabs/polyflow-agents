@@ -10,9 +10,15 @@ everything else. Linux first; it also runs under Docker Desktop on a Mac, on the
 ```
 
 The first start downloads the models (1 to 10 GB, by the size chosen) and
-Hermes (1.4 GB) and its desktop sandbox (about as much again), and builds five
-images. After that it starts in under a
-minute, and comes back by itself after a restart of the machine.
+the bundle's five images, of which the agent (Hermes) and its desktop sandbox
+are several gigabytes each. After that it starts in under a minute, and comes
+back by itself after a restart of the machine.
+
+The images are published from this repository
+([`host-images.yml`](../../.github/workflows/host-images.yml)) for Intel/AMD
+and Arm processors. `POLYFLOW_VERSION` picks a published version other than
+the latest. `./polyflow-host up --build` builds them from this folder instead,
+which is also what happens when they cannot be downloaded.
 
 It ends by showing a username and a password, **once**. Add a server in the
 phone app with this machine's address, port 9119, and those two.
@@ -148,7 +154,8 @@ Both agents' configuration is written again at every start.
   private agent.
 - **The password.** `./polyflow-host new-password` replaces it and signs
   every device out.
-- **Another Hermes.** `POLYFLOW_HERMES_IMAGE` names the image to build on. A
+- **Another Hermes.** `POLYFLOW_HERMES_IMAGE` names the image to build on,
+  with `up --build`. A
   Hermes that already runs on this machine can use the bundle's model and
   store instead: `./polyflow-host hermes-profile` writes it a profile called
   "private" with the same limits.
@@ -183,3 +190,12 @@ npm run check:bundle        # or: python3 host/bundle/test_bundle.py
 Checks the model chooser's rules and the compose files' privacy wiring without
 starting anything. Starting it for real is `./polyflow-host up --model tiny`,
 which needs about 9 GB of disk and no graphics card.
+
+## What the images pass on
+
+The published images contain other projects' work under their own licences:
+Hermes and its sandbox (MIT, Nous Research), OpenViking (AGPL-3.0, installed
+unchanged from PyPI in `store`), Piper (GPL-3.0, as Hermes ships it) with the
+LJ Speech voice (public domain), and the Debian and Python base images. Piper's
+default voice, lessac, is licensed for research only and is deliberately not
+used.
