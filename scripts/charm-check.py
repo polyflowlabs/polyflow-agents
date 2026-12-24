@@ -242,6 +242,31 @@ def wire() -> None:
         welcome = json.loads(ws.receive_text())
         check("version 1 devices remain supported", welcome["type"] == "welcome" and welcome["v"] == 1)
 
+    # Speech in parts: the first sentence on its own, the rest in runs.
+    from polyflow_agents_push_plugin.charm import protocol as proto
+
+    long = "It is 3.5 degrees out. " + "Rain is likely later today. " * 12
+    parts = proto.speech_parts(long)
+    check("speech is split at sentence ends, the first alone", parts[0] == "It is 3.5 degrees out." and len(parts) > 2)
+    check("the parts are the whole text", " ".join(parts) == " ".join(long.split()))
+    check("no part is long", all(len(p) <= proto.SAY_PART_CHARS for p in parts))
+    check("each part is ready before the last has played: at most twice its length", all(len(b) <= 2 * len(a) for a, b in zip(parts, parts[1:])))
+    check("closing quotes stay with their sentence", proto.speech_parts('He said "go." Then he left.') == ['He said "go."', "Then he left."])
+    check("one sentence is one part, and nothing is none", proto.speech_parts("Two meetings.") == ["Two meetings."] and proto.speech_parts(" ") == [])
+
+    with client.websocket_connect(f"{PREFIX}/charm/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "v": 2, "device_id": "sim", "token": "t0k", "say_parts": True}))
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"type": "voice.set", "voice": "am_puck"}))
+        first, _ = recv_until(ws, "say.start")
+        first_end, _ = recv_until(ws, "say.end")
+        second, _ = recv_until(ws, "say.start")
+        second_end, _ = recv_until(ws, "say.end")
+        check("a device that takes parts gets one clip a sentence", first["part"] == 0 and second["part"] == 1)
+        check("and is told which is the last", first_end.get("more") is True and second_end.get("more") is False)
+        ws.send_text(json.dumps({"type": "voice.set", "voice": ""}))
+        recv_until(ws, "voice")
+
     r = client.post(f"{PREFIX}/charm/proposals", json={"title": "Package arrived", "urgency": "glance", "dedupe_key": "pkg"})
     check("a proposal posted while nobody is connected is queued", r.status_code == 200 and r.json()["card"]["tier"] == "glance")
 
