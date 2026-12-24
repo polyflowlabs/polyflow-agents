@@ -166,7 +166,30 @@ function page(theme: 'light' | 'dark' = 'dark') {
   window.eval(APP_BRIDGE_SCRIPT + lookScript({ theme, bottom: 34 }))
   window.eval(script)
 
-  const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms))
+  /**
+   * Wait for the page to come to rest.
+   *
+   * Not a fixed pause: a stored value comes back on a timer and React draws
+   * after that, and on a busy machine 30 ms was sometimes not enough for
+   * either, which failed the build on a page that was merely still loading.
+   * The page is at rest when what it shows and what it has asked for have
+   * not changed for a few turns in a row.
+   */
+  const settle = async (quiet = 4, limit = 5000) => {
+    const snapshot = () => `${posted.length}|${window.document.documentElement.outerHTML.length}|${window.document.body?.textContent ?? ''}`
+    const started = Date.now()
+    let last = snapshot()
+    let same = 0
+
+    while (same < quiet && Date.now() - started < limit) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+
+      const now = snapshot()
+
+      same = now === last ? same + 1 : 0
+      last = now
+    }
+  }
   /** A press as react-aria hears one in jsdom: a click it takes for a keyboard's. */
   const press = async (element: { click(): void } | null | undefined) => {
     expect(element).toBeTruthy()
