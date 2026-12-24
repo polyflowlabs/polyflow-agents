@@ -318,8 +318,9 @@ try {
       'each tap was saved through the bridge'
     )
 
-    await tap(tab, evaluate, 'document.querySelector("label input[type=checkbox]") && document.querySelector("label input[type=checkbox]").closest("label")')
-    assert.equal(await evaluate(`Boolean(${button('+10')})`), true, 'the switch changed the step')
+    await tap(tab, evaluate, 'document.querySelectorAll("[role=radiogroup] [role=radio]")[2]')
+    assert.equal(await evaluate(`Boolean(${button('+10')})`), true, 'the segmented toggle changed the step')
+    assert.equal(await evaluate('window.__posted.some(function (text) { var m = JSON.parse(text); return m.method === "storage.set" && m.params.key === "step" && m.params.value === 10; })'), true, 'and the step was saved')
 
     await tap(tab, evaluate, button('Ask the agent about this number'))
     await settle(200)
@@ -413,11 +414,64 @@ try {
       assert.match(await evaluate<string>('document.querySelector("#example-Modal").textContent'), /Deleted/, 'Modal: closes and acts')
       assert.doesNotMatch(await evaluate<string>('document.body.textContent'), /This cannot be undone/)
 
-      await tap(tab, evaluate, button('Save'))
-      assert.match(await evaluate<string>('document.body.textContent'), /Saved/, 'useToast')
+      await tap(tab, evaluate, 'document.querySelector("#example-ToastProvider button")')
+      assert.equal(await evaluate('Array.from(document.querySelectorAll("body *")).some(function (el) { return el.children.length === 0 && el.textContent === "Saved"; })'), true, 'useToast')
+
+      // What 0.1.0 added.
+      await evaluate('document.querySelector("#example-TextArea textarea").focus()')
+      await tab.send('Input.insertText', { text: 'Rain.' })
+      await settle()
+      assert.match(await evaluate<string>('document.querySelector("#example-TextArea").textContent'), /5 characters/, 'TextArea: onChange')
+
+      await tap(tab, evaluate, 'document.querySelectorAll("#example-SegmentedToggle [role=radio]")[0]')
+      assert.match(await evaluate<string>('document.querySelector("#example-SegmentedToggle").textContent'), /Showing this day/, 'SegmentedToggle: onChange')
+
+      await tap(tab, evaluate, 'Array.from(document.querySelectorAll("#example-ButtonGroup button")).find(function (el) { return el.textContent === "Grid"; })')
+      assert.match(await evaluate<string>('document.querySelector("#example-ButtonGroup").textContent'), /Laid out as a grid/, 'ButtonGroup: onChange')
+
+      await tap(tab, evaluate, 'Array.from(document.querySelectorAll("#example-SplitButton button")).find(function (el) { return el.textContent === "Save"; })')
+      assert.match(await evaluate<string>('document.querySelector("#example-SplitButton").textContent'), /Chose: save/, 'SplitButton: onPress')
+      await tap(tab, evaluate, 'Array.from(document.querySelectorAll("#example-SplitButton button")).find(function (el) { return el.textContent !== "Save"; })')
+      await tap(tab, evaluate, 'Array.from(document.querySelectorAll("[role=menuitem]")).find(function (el) { return el.textContent === "Save a copy"; })')
+      assert.match(await evaluate<string>('document.querySelector("#example-SplitButton").textContent'), /Chose: copy/, 'SplitButton: actions')
+
+      await tap(tab, evaluate, 'Array.from(document.querySelectorAll("#example-List button")).find(function (el) { return el.textContent.indexOf("Eggs") === 0; })')
+      assert.match(await evaluate<string>('document.querySelector("#example-List").textContent'), /Chosen: eggs/, 'List: a row acts')
+
+      await tap(tab, evaluate, 'document.querySelector("#example-PageHeader header button")')
+      await settle()
+      assert.equal(await evaluate('document.activeElement && document.activeElement.tagName'), 'INPUT', 'PageHeader: the search opens with the cursor in it')
+      await tab.send('Input.insertText', { text: 'an' })
+      await settle()
+      assert.match(await evaluate<string>('document.querySelector("#example-PageHeader").textContent'), /Banana$/, 'PageHeader: search')
+      await evaluate('document.activeElement.blur()')
+
+      await tap(tab, evaluate, button('View picture'))
+      assert.equal(await evaluate('document.querySelectorAll("body > div img[alt=\\"A blue rectangle\\"]").length'), 1, 'Lightbox: opens over the page')
+      assert.ok((await evaluate<number>('document.querySelector("body > div img").getBoundingClientRect().width')) > 100, 'Lightbox: the picture has a size')
+      await shot(tab, 'reference-lightbox')
+      await tap(tab, evaluate, 'document.querySelector("button[aria-label=Close]")')
+      assert.equal(await evaluate('document.querySelectorAll("img[alt=\\"A blue rectangle\\"]").length'), 0, 'Lightbox: closes')
 
       await tap(tab, evaluate, 'document.querySelector("#example-Link a, #example-Link [role=link]")')
       assert.match(await evaluate<string>('document.querySelector("#example-Link").textContent'), /Built with the Polyflow UI runtime/, 'Link: onPress')
+    }
+
+    // The three that stayed light on a dark page in 0.0.9. What is behind
+    // each one's text is dark in dark and light in light.
+    for (const [name, selector] of [['Alert', '#example-Alert > div > *'], ['SearchField', '#example-SearchField input'], ['a plain Button', '#example-PopoverButton button']] as const) {
+      const lightness = await evaluate<number>(`(function () {
+        var el = document.querySelector(${JSON.stringify(selector)}); var canvas = document.createElement('canvas').getContext('2d');
+        for (; el; el = el.parentElement) {
+          canvas.clearRect(0, 0, 1, 1); canvas.fillStyle = getComputedStyle(el).backgroundColor; canvas.fillRect(0, 0, 1, 1);
+          var p = canvas.getImageData(0, 0, 1, 1).data;
+          if (p[3] > 200) return (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255;
+        }
+        return -1;
+      })()`)
+
+      if (theme === 'dark') assert.ok(lightness >= 0 && lightness < 0.25, `${name} is dark on a dark page (${lightness})`)
+      else assert.ok(lightness > 0.75, `${name} is light on a light page (${lightness})`)
     }
 
     await shot(tab, `reference-${theme}`)
