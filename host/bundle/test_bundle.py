@@ -208,6 +208,54 @@ class Images(unittest.TestCase):
         self.assertEqual(set(re.search(r"^ours=\(([^)]*)\)", wrapper, re.M).group(1).split()), built)
 
 
+class Installer(unittest.TestCase):
+    """The one-line install: the files the bundle runs from, and nothing kept from being yours."""
+
+    script = HERE.parent / "install.sh"
+
+    def install(self, home: Path, source: str = "", **env: str) -> subprocess.CompletedProcess:
+        import os
+        settings = {"POLYFLOW_HOME": str(home), "POLYFLOW_NO_START": "1", "POLYFLOW_SOURCE": source or HERE.as_uri(), **env}
+        return subprocess.run(["sh", str(self.script)], env={**os.environ, **settings}, capture_output=True, text=True)
+
+    def test_it_brings_every_file_the_bundle_reads_from_its_folder(self) -> None:
+        listed = set(re.search(r'^    files="([^"]+)"', self.script.read_text(), re.M).group(1).split())
+        needed = {"polyflow-host", "compose.yml", "compose.gpu.yml"}
+        needed |= set(re.findall(r"^      - \./(\S+?):", (HERE / "compose.yml").read_text(), re.M))
+        self.assertLessEqual(needed, listed)
+        for name in listed:
+            self.assertTrue((HERE / name).is_file(), name)
+
+    def test_it_installs_updates_and_leaves_settings_alone(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / "host"
+            done = self.install(home)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue((home / "polyflow-host").stat().st_mode & 0o100)
+            self.assertEqual((home / "door" / "nginx.conf").read_text(), (HERE / "door" / "nginx.conf").read_text())
+            (home / ".env").write_text("POLYFLOW_AGENT_PORT=9120\nPOLYFLOW_VERSION=1.0\n")
+            (home / "compose.yml").write_text("old")
+            self.assertEqual(self.install(home, POLYFLOW_VERSION="1.2").returncode, 0)
+            self.assertEqual((home / ".env").read_text(), "POLYFLOW_AGENT_PORT=9120\nPOLYFLOW_VERSION=1.2\n")
+            self.assertEqual((home / "compose.yml").read_text(), (HERE / "compose.yml").read_text())
+
+    def test_a_failed_download_changes_nothing(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / "host"
+            self.install(home)
+            (home / "compose.yml").write_text("mine")
+            failed = self.install(home, source="file:///nowhere")
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual((home / "compose.yml").read_text(), "mine")
+            self.assertFalse((Path(folder) / "other").exists())
+
+    def test_a_folder_without_the_repository_does_not_try_to_build(self) -> None:
+        wrapper = (HERE / "polyflow-host").read_text()
+        self.assertEqual(wrapper.count('[ -f "$here/agent/Dockerfile" ] ||'), 2)
+
+
 class WatchDoor(unittest.TestCase):
     """The one request a watch may make, and nothing else."""
 

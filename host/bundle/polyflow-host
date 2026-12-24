@@ -29,6 +29,7 @@ polyflow-host <command>
   disconnect-cloud  forget that key
   pair-watch <name> [label]
                     let a watch in; shows the token it presents, once
+  update            get the newest version; settings and data are kept
   status            what is running, which model, and what has been synced
   connect-mail [--address you@example.com]
                     read a mailbox, with an app password it asks for unseen
@@ -78,8 +79,11 @@ up)
     done
     # The published images, unless asked to build or there are none for this machine.
     if [ -n "$build" ]; then
+        [ -f "$here/agent/Dockerfile" ] || { echo "--build needs the repository: this folder holds only what it takes to run." >&2; exit 1; }
         dc build "${ours[@]}"
     elif ! dc pull --quiet "${ours[@]}"; then
+        # Installed without the repository, there is nothing here to build from.
+        [ -f "$here/agent/Dockerfile" ] || { echo "Could not download the images. Check the connection and run this again." >&2; exit 1; }
         echo "Could not download the images; building them here, which takes a while."
         dc build "${ours[@]}"
     fi
@@ -221,6 +225,10 @@ logs)
 down)
     need_docker
     dc down
+    ;;
+update)
+    # The installer again: newer files, then newer images. Settings and data stay.
+    curl -fsSL "${POLYFLOW_INSTALLER:-https://raw.githubusercontent.com/polyflowlabs/polyflow-agents/main/host/install.sh}" | POLYFLOW_HOME="$here" sh
     ;;
 ""|help|-h|--help)
     usage

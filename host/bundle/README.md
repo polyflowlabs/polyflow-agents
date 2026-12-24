@@ -6,8 +6,15 @@ with two agents: a private one that answers from them, and a cloud one for
 everything else. Linux first; it also runs under Docker Desktop on a Mac, on the processor alone.
 
 ```bash
-./polyflow-host up
+curl -fsSL https://raw.githubusercontent.com/polyflowlabs/polyflow-agents/main/host/install.sh | sh
 ```
+
+That needs Docker and nothing else. It puts five small files in
+`~/polyflow-host` ([`../install.sh`](../install.sh) is short; read it first if
+you like) and runs `~/polyflow-host/polyflow-host up`. `polyflow-host update`
+does the same again later; settings (`.env`) and everything stored are kept.
+From a copy of this repository, `./polyflow-host up` in this folder is the
+same thing.
 
 The first start downloads the models (1 to 10 GB, by the size chosen) and
 the bundle's five images, of which the agent (Hermes) and its desktop sandbox
