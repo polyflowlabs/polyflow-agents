@@ -11,8 +11,10 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* The theme's colours reach `body` (they are set on everything under
-   `<html>`), and a body's background is the page's. The phone draws its own
+/* The theme's colours are set on `<html>`, which carries the theme's class,
+   and on everything under it; a body's background is the page's. The library
+   colours the text of a dark page itself and leaves a light one at a fixed
+   grey, so both are set here. The phone draws its own
    bar above the page, so only the other three edges need keeping clear;
    it says how much in `--polyflow-safe-*` (`src/apps/bridge.ts`). */
 body {
@@ -25,6 +27,7 @@ body {
     var(--polyflow-safe-left, env(safe-area-inset-left, 0px));
 }
 
+/* The library gives a bare link a dark grey, in either theme. */
 a {
   color: var(--linkColor);
 }
@@ -67,5 +70,5 @@ a {
 }
 
 .pf-muted {
-  color: var(--fontColorSecondary);
+  color: var(--fontColorMuted);
 }

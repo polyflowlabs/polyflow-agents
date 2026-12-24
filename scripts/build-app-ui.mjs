@@ -157,6 +157,23 @@ async function buildStyles() {
 
   library = library.replace(imports[0], '')
 
+  // The library's stylesheet is its components' stylesheets end to end, and
+  // each one opens with its own copy of the themes and densities under class
+  // names made for that component alone (`._theme-dark_1ryxq_16`). The
+  // library's code uses one set of those names and no page can know the
+  // others, so the rest (half the file) are rules nothing can match. A rule is
+  // cut only when every selector in it hangs on such a name and the name is
+  // nowhere in the library's code.
+  const code = readFileSync(join(root, 'node_modules/@polyflowrobotics/ui-components/index.mjs'), 'utf8')
+  const unreachable = selector => {
+    const scoped = selector.match(/\._((?:theme|density)-[a-z]+_[a-z0-9]+_\d+)/)
+
+    return scoped !== null && !code.includes(scoped[1])
+  }
+  library = library.replace(/(?<=^|\}|\n)([^{}@]+)\{[^{}]*\}/g, (rule, selectors) => (selectors.split(',').every(unreachable) ? '' : rule))
+
+  if (!/(?<![\w-])\.theme-dark,\.theme-dark \*\{/.test(library)) fail("the library's stylesheet no longer sets the dark theme on `.theme-dark` and all under it; read how it does now")
+
   const base = (await transform(readFileSync(join(root, 'scripts/app-ui/base.css'), 'utf8'), { loader: 'css', minify: true, charset: 'ascii', legalComments: 'none' })).code
   const css = `${library.trim()}\n${base.trim()}\n`
 
@@ -179,7 +196,7 @@ async function buildStyles() {
 
   if (/expression\s*\(|javascript:/i.test(css)) fail('the stylesheet holds script')
 
-  return banner(HEADER.slice(0, 2).concat('', `Styles of @polyflowrobotics/ui-components ${VERSIONS['@polyflowrobotics/ui-components']} (MIT), without its web-font import, and scripts/app-ui/base.css.`)) + css
+  return banner(HEADER.slice(0, 2).concat('', `Styles of @polyflowrobotics/ui-components ${VERSIONS['@polyflowrobotics/ui-components']} (MIT), without its web-font import and its unreachable copies of the themes, and scripts/app-ui/base.css.`)) + css
 }
 
 // ── The licence note ─────────────────────────────────────────────────────────
@@ -193,14 +210,14 @@ function thirdParty() {
     return value
   }
 
-  // The published package carries no `license` field and no licence file;
-  // its owner publishes it as MIT. Said here rather than read from the
-  // package, and checked: if a later version states one, this must agree.
-  const library = packageJson('@polyflowrobotics/ui-components').license ?? 'MIT'
+  // The library states its licence and ships the text; its copyright line is
+  // read from that text, so that what is said here is what it says.
+  const libraryLicence = readFileSync(join(root, 'node_modules/@polyflowrobotics/ui-components/LICENSE'), 'utf8')
+  const libraryCopyright = /^Copyright \(c\) (.+)$/m.exec(libraryLicence)?.[1].trim()
 
-  if (library !== 'MIT') fail(`@polyflowrobotics/ui-components now states the licence ${library}; update THIRD_PARTY`)
+  if (!/^MIT License\b/.test(libraryLicence) || !libraryCopyright) fail('the LICENSE of @polyflowrobotics/ui-components is not the MIT text with a copyright line; update THIRD_PARTY')
 
-  const expected = { react: 'MIT', 'react-dom': 'MIT', scheduler: 'MIT', htm: 'Apache-2.0', '@fortawesome/free-solid-svg-icons': '(CC-BY-4.0 AND MIT)' }
+  const expected = { '@polyflowrobotics/ui-components': 'MIT', react: 'MIT', 'react-dom': 'MIT', scheduler: 'MIT', htm: 'Apache-2.0', '@fortawesome/free-solid-svg-icons': '(CC-BY-4.0 AND MIT)' }
 
   for (const [name, wanted] of Object.entries(expected)) {
     if (licence(name) !== wanted) fail(`${name} states the licence ${licence(name)}, not ${wanted}; update THIRD_PARTY`)
@@ -217,16 +234,16 @@ beside every app the agent builds as \`polyflow-ui.js\` and \`polyflow-ui.css\`
 
 | Package | Version | Licence | Copyright |
 |---|---|---|---|
-| @polyflowrobotics/ui-components | ${VERSIONS['@polyflowrobotics/ui-components']} | MIT (see the note below) | Polyflow Robotics |
+| @polyflowrobotics/ui-components | ${VERSIONS['@polyflowrobotics/ui-components']} | MIT | ${libraryCopyright} |
 | react | ${VERSIONS.react} | MIT | Meta Platforms, Inc. and affiliates |
 | react-dom | ${VERSIONS['react-dom']} | MIT | Meta Platforms, Inc. and affiliates |
 | scheduler | ${VERSIONS.scheduler} | MIT | Meta Platforms, Inc. and affiliates |
 | htm | ${VERSIONS.htm} | Apache-2.0 | Google Inc. |
 | @fortawesome/free-solid-svg-icons (the icons named in \`scripts/app-ui/icons.mjs\`) | ${VERSIONS['@fortawesome/free-solid-svg-icons']} | icons CC BY 4.0, code MIT | Fonticons, Inc. |
 
-The published \`@polyflowrobotics/ui-components\` package has no \`license\`
-field and no licence file. Its owner, who is also this repository's, publishes
-it as MIT.
+\`@polyflowrobotics/ui-components\` states its licence in its \`package.json\`
+and carries the text in its \`LICENSE\` file, which is where the copyright
+line above is read from.
 
 ## Bundled inside @polyflowrobotics/ui-components
 

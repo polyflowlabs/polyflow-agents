@@ -21,9 +21,12 @@
  * the published code does not act on, or that an app has no use for, so
  * that nobody is told to use it.
  *
- * The notes here describe what version 0.0.9 *does*, which in a few places
+ * The notes here describe what version 0.1.0 *does*, which in a few places
  * is less than its declarations say. Each such place was read in the
- * published code.
+ * published code, and read again when the version changed: 0.1.0 put right
+ * the Switch's `description` and the SearchField's value, and left the Alert's
+ * `variant`, the Switch's `label` and `onToggle`, AutoComplete and
+ * ToggleButton as they were.
  */
 
 const VARIANT = "'primary' | 'secondary' | 'success' | 'error' | 'warning' | 'gray' | 'transparent'"
@@ -62,8 +65,8 @@ export const GUIDE = {
   notes: [
     'Buttons take onPress, not onClick. Disabled is isDisabled. A checked switch or checkbox is isSelected.',
     `variant is one of ${VARIANT}, as a plain string.`,
-    'The library styles bare tags: h1 to h3 are very large (96, 64 and 48px), so use class="pf-title" or h5/h6 for headings; p is 16px.',
-    'Use the CSS variables for your own styles, so they follow the theme: --backgroundColor, --backgroundColorSecondary, --fontColor, --fontColorSecondary, --borderColor, --hoverColor, --primary500 (also secondary, success, warning, error, gray; 25 to 900), --borderRadiusMd, --shadowSm.',
+    'The library styles bare tags: h1 to h4 are very large (96, 64, 48 and 32px), so use class="pf-title", PageHeader, or h5/h6 for headings; p is 16px.',
+    'Use the CSS variables for your own styles, so they follow the theme: --backgroundColor, --backgroundColorSecondary, --backgroundColorTertiary, --fontColor, --fontColorSecondary, --fontColorMuted, --borderColor, --hoverColor, --primary500 (also secondary, success, warning, error, gray; 25 to 900), --borderRadiusMd, --shadowSm.',
     'Plain HTML, CSS and JavaScript still work, with or without these files.'
   ],
   example: {
@@ -119,9 +122,10 @@ export const REFERENCE = {
   Button: {
     summary: 'A button. The main control.',
     inherited: ['onPress', 'isDisabled', 'type', 'aria-label'],
-    omit: ['slot', 'ref', 'onHoverChange', 'hovered'],
+    omit: ['slot', 'ref', 'onHoverChange', 'hovered', 'tooltip', 'tooltipPlacement'],
     props: {
       variant: `The colour: ${VARIANT}. Without it the button is plain.`,
+      size: "'regular' (default) or 'small'.",
       onPress: 'Called when the button is tapped. Use this, not onClick.',
       isDisabled: 'true to disable.',
       type: "'button' (default), 'submit' or 'reset'.",
@@ -179,6 +183,41 @@ function Example() {
 }`
   },
 
+  TextArea: {
+    summary: 'Several lines of text, with an optional label.',
+    inherited: ['defaultValue', 'value', 'isDisabled', 'isRequired', 'isInvalid', 'name', 'aria-label'],
+    omit: ['ref'],
+    props: {
+      label: 'Text above the field.',
+      placeholder: 'Shown while the field is empty.',
+      onChange: 'Called with the new text (a string, not an event).',
+      defaultValue: 'The starting text. Prefer this to `value`: read the text from onChange.',
+      value: 'The text, if you control it.',
+      rows: 'How many lines tall. Default 4.',
+      resize: "Whether the person can drag it larger: 'none', 'vertical', 'horizontal' or 'both'.",
+      isDisabled: 'true to disable.',
+      isRequired: 'true to mark the label as required.',
+      isInvalid: 'true to show errorMessage.',
+      name: 'The name of the field in a form.',
+      errorMessage: 'Shown under the field while isInvalid is true.',
+      description: 'Small help text under the field.',
+      debounce: 'Milliseconds to wait after typing before onChange is called.',
+      size: "'regular' (default) or 'small'.",
+      'aria-label': 'A name for the field when it has no label.'
+    },
+    example: `
+function Example() {
+  const { TextArea } = PolyflowUI;
+  const [note, setNote] = React.useState('');
+
+  return html\`
+    <div class="pf-stack">
+      <\${TextArea} label="Note" placeholder="What happened today?" rows=\${3} resize="none" onChange=\${setNote} />
+      <p class="pf-muted">\${note.length} characters</p>
+    </div>\`;
+}`
+  },
+
   NumberField: {
     summary: 'A number, typed or stepped with − and + buttons.',
     inherited: ['value', 'defaultValue', 'minValue', 'maxValue', 'step', 'isDisabled', 'isRequired', 'formatOptions', 'aria-label'],
@@ -225,6 +264,7 @@ function Example() {
       label: 'A heading above the box. For the text beside the box, use children.',
       isDisabled: 'true to disable.',
       isIndeterminate: 'true to show a dash, for "some of them".',
+      size: "'regular' (default) or 'small'.",
       'aria-label': 'A name for a box with no text.'
     },
     example: `
@@ -243,16 +283,18 @@ function Example() {
   Switch: {
     summary: 'An on/off switch.',
     inherited: ['isSelected', 'defaultSelected', 'onChange', 'isDisabled', 'aria-label'],
-    omit: ['ref', 'label', 'onToggle', 'description', 'variant', 'value'],
+    omit: ['ref', 'label', 'onToggle', 'variant', 'value'],
     props: {
       isSelected: 'true when on, if you control it.',
       defaultSelected: 'true to start on.',
       onChange: 'Called with true or false.',
       children: 'The text beside the switch.',
+      description: 'Small help text under the switch.',
+      size: "'regular' (default) or 'small'.",
       isDisabled: 'true to disable.',
       'aria-label': 'A name for a switch with no text.'
     },
-    notes: 'In this version the text goes in children; `label`, `description` and `onToggle` are declared but not used.',
+    notes: 'In this version the text goes in children; `label` and `onToggle` are declared but not used.',
     example: `
 function Example() {
   const { Switch } = PolyflowUI;
@@ -260,7 +302,7 @@ function Example() {
 
   return html\`
     <div class="pf-stack">
-      <\${Switch} isSelected=\${on} onChange=\${setOn}>Reminders<//>
+      <\${Switch} isSelected=\${on} onChange=\${setOn} description="One a day, at nine.">Reminders<//>
       <p>Reminders are \${on ? 'on' : 'off'}</p>
     </div>\`;
 }`
@@ -382,9 +424,10 @@ function Example() {
     omit: ['variant'],
     props: {
       icon: 'An icon at the start: PolyflowIcons.circleInfo.',
-      children: 'The text.'
+      children: 'The text.',
+      className: 'Extra classes.'
     },
-    notes: 'In this version `variant` has no effect on an Alert: it is always the plain style. Use a Pill or a toast for colour.',
+    notes: 'In this version `variant` still has no effect on an Alert: it is always the plain style. Use a Pill or a toast for colour.',
     example: `
 function Example() {
   const { Alert } = PolyflowUI;
@@ -501,6 +544,7 @@ function Example() {
       children: 'What is inside.',
       icon: 'An icon beside the title: PolyflowIcons.trash.',
       onClose: 'Called when the close button is tapped.',
+      accentColor: "A CSS colour for the icon, for example 'var(--error500)'.",
       isDismissable: 'true to also close when the person taps outside.'
     },
     example: `
@@ -655,9 +699,15 @@ function Example() {
   SearchField: {
     summary: 'A text field for filtering a list as the person types.',
     omit: ['ref'],
-    inherited: ['onChange'],
+    inherited: ['onChange', 'defaultValue', 'value', 'onSubmit', 'onClear', 'isDisabled', 'aria-label'],
     props: {
       onChange: 'Called with the text as it is typed.',
+      defaultValue: 'The starting text.',
+      value: 'The text, if you control it.',
+      onSubmit: 'Called with the text when the person presses return.',
+      onClear: 'Called when the field is cleared.',
+      isDisabled: 'true to disable.',
+      'aria-label': 'A name for the field. Default: the placeholder.',
       label: 'Text above the field.',
       placeholder: 'Shown while the field is empty.',
       icon: 'An icon inside the field: PolyflowIcons.magnifyingGlass.',
@@ -666,7 +716,6 @@ function Example() {
       errorMessage: 'Shown under the field, in the error colour.',
       size: "'regular' (default) or 'small'."
     },
-    notes: 'In this version only the props listed here are used; the field cannot be given a value.',
     example: `
 function Example() {
   const { SearchField } = PolyflowUI;
@@ -677,6 +726,183 @@ function Example() {
     <div class="pf-stack">
       <\${SearchField} placeholder="Search fruit" icon=\${PolyflowIcons.magnifyingGlass} onChange=\${setQuery} />
       <p>\${fruit.join(', ') || 'Nothing matches'}</p>
+    </div>\`;
+}`
+  },
+
+  SegmentedToggle: {
+    summary: 'Pick one of two to four choices that are all in view: the control for switching a view.',
+    props: {
+      options: 'Required. The choices, in order: a list of { value, label }.',
+      value: 'Required. The value of the chosen option.',
+      onChange: 'Required. Called with the value of the option that was tapped.',
+      'aria-label': 'A name for the group.',
+      className: 'Extra classes.'
+    },
+    notes: 'It is as wide as its labels need, so keep the labels to a word each.',
+    example: `
+function Example() {
+  const { SegmentedToggle } = PolyflowUI;
+  const [period, setPeriod] = React.useState('week');
+
+  return html\`
+    <div class="pf-stack">
+      <\${SegmentedToggle} aria-label="Period" value=\${period} onChange=\${setPeriod} options=\${[
+        { value: 'day', label: 'Day' },
+        { value: 'week', label: 'Week' },
+        { value: 'month', label: 'Month' }
+      ]} />
+      <p>Showing this \${period}</p>
+    </div>\`;
+}`
+  },
+
+  ButtonGroup: {
+    summary: 'A row of joined buttons, one of them chosen. Each can show an icon, a word, or both.',
+    props: {
+      items: 'Required. The buttons, in order: a list of { id, label?, icon? }. `icon` is an element, not a PolyflowIcons value.',
+      value: 'Required. The id of the chosen button.',
+      onChange: 'Required. Called with the id of the button that was tapped.',
+      variant: `The colour: ${VARIANT}.`,
+      className: 'Extra classes.'
+    },
+    notes: 'For choices that are words, SegmentedToggle reads better. Each item also takes a `tooltip`, which shows on hover and so not on a phone.',
+    example: `
+function Example() {
+  const { ButtonGroup } = PolyflowUI;
+  const [view, setView] = React.useState('list');
+
+  return html\`
+    <div class="pf-stack">
+      <\${ButtonGroup} value=\${view} onChange=\${setView} items=\${[
+        { id: 'list', label: 'List' },
+        { id: 'grid', label: 'Grid' }
+      ]} />
+      <p>Laid out as a \${view}</p>
+    </div>\`;
+}`
+  },
+
+  SplitButton: {
+    summary: 'A button with a second, smaller button joined to it that opens a menu of related actions.',
+    inherited: ['onPress', 'isDisabled'],
+    props: {
+      children: 'What the main button shows.',
+      onPress: 'Called when the main button is tapped.',
+      actions: 'The menu: a list of { label, onClick, icon?, iconColor?, disabled?, hidden? }.',
+      variant: `The colour of both buttons: ${VARIANT}.`,
+      isDisabled: 'true to disable the main button.',
+      hideArrow: 'true to leave out the pointer on the menu.'
+    },
+    example: `
+function Example() {
+  const { SplitButton } = PolyflowUI;
+  const [last, setLast] = React.useState('nothing yet');
+
+  return html\`
+    <div class="pf-stack">
+      <\${SplitButton} variant="primary" onPress=\${() => setLast('save')} actions=\${[
+        { label: 'Save a copy', icon: PolyflowIcons.copy, onClick: () => setLast('copy') },
+        { label: 'Discard', icon: PolyflowIcons.trash, onClick: () => setLast('discard') }
+      ]}>Save<//>
+      <p>Chose: \${last}</p>
+    </div>\`;
+}`
+  },
+
+  List: {
+    summary: 'A bordered list of rows. Its rows are ListItem: a picture, the content, and something at the end.',
+    props: {
+      children: 'ListItem elements, each with a `key`.',
+      className: 'Extra classes.'
+    },
+    notes:
+      'ListItem takes: children (the content), onClick (makes the whole row a button; note onClick, not onPress), selected (true to draw it as chosen), ' +
+      'image (an element at the start, such as an Avatar or an icon), showImage (false to hide it) and trailing (an element at the end, such as a Pill or an IconMenuButton), and className. ' +
+      'Do not put a button inside a row that has onClick.',
+    example: `
+function Example() {
+  const { List, ListItem, Pill } = PolyflowUI;
+  const [chosen, setChosen] = React.useState('milk');
+  const items = [
+    { id: 'milk', name: 'Milk', amount: '2 l' },
+    { id: 'eggs', name: 'Eggs', amount: '12' }
+  ];
+
+  return html\`
+    <div class="pf-stack">
+      <\${List}>
+        \${items.map(item => html\`
+          <\${ListItem} key=\${item.id} selected=\${item.id === chosen} onClick=\${() => setChosen(item.id)}
+            trailing=\${html\`<\${Pill} variant="gray">\${item.amount}<//>\`}>\${item.name}<//>\`)}
+      <//>
+      <p>Chosen: \${chosen}</p>
+    </div>\`;
+}`
+  },
+
+  ValueLabel: {
+    summary: 'One line of a summary: a name in bold at the start and its value at the end, such as "Distance" and "5.2 km".',
+    props: {
+      label: 'Required. The name.',
+      value: 'Required. What it is: text, a number or an element.',
+      size: "'regular' (default) or 'small'."
+    },
+    example: `
+function Example() {
+  const { ValueLabel } = PolyflowUI;
+
+  return html\`
+    <div class="pf-stack">
+      <\${ValueLabel} label="Distance" value="5.2 km" />
+      <\${ValueLabel} label="Time" value="28 min" />
+    </div>\`;
+}`
+  },
+
+  PageHeader: {
+    summary: 'The top of a screen: a title, an optional count beside it, an optional search, and room for buttons at the end. It has a line under it and its own padding at the sides.',
+    props: {
+      title: 'Required. The heading.',
+      count: 'A number shown beside the title, for example how many items are listed.',
+      search: 'Adds a search field: { placeholder, onChange: text => …, debounce? }.',
+      collapseSearch: 'true to show the search as an icon that opens into a field when tapped. Use it on a phone whenever there are also actions.',
+      actions: 'Elements at the end, such as a Button.',
+      className: 'Extra classes.'
+    },
+    example: `
+function Example() {
+  const { PageHeader, Button } = PolyflowUI;
+  const [query, setQuery] = React.useState('');
+  const fruit = ['Apple', 'Banana', 'Cherry'].filter(name => name.toLowerCase().includes(query.toLowerCase()));
+
+  return html\`
+    <div class="pf-stack">
+      <\${PageHeader} title="Fruit" count=\${fruit.length} collapseSearch
+        search=\${{ placeholder: 'Search fruit', onChange: setQuery }}
+        actions=\${html\`<\${Button} variant="primary" aria-label="Add" onPress=\${() => {}}>+<//>\`} />
+      <p>\${fruit.join(', ') || 'Nothing matches'}</p>
+    </div>\`;
+}`
+  },
+
+  Lightbox: {
+    summary: 'One picture over the whole page, with a close button. Draw it only while it is open.',
+    props: {
+      src: 'Required. The picture: a file of the app ("img/map.png"), a data: URL, or an address on a domain the app was allowed.',
+      alt: 'What the picture shows, in words.',
+      onClose: 'Required. Called when the person taps the close button or outside the picture. Stop drawing the Lightbox then.'
+    },
+    example: `
+function Example() {
+  const { Lightbox, Button } = PolyflowUI;
+  const [open, setOpen] = React.useState(false);
+  const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="320" height="240" fill="#4f46e5"/></svg>');
+
+  return html\`
+    <div class="pf-stack">
+      <\${Button} onPress=\${() => setOpen(true)}>View picture<//>
+      \${open ? html\`<\${Lightbox} src=\${picture} alt="A blue rectangle" onClose=\${() => setOpen(false)} />\` : null}
     </div>\`;
 }`
   },
@@ -737,6 +963,9 @@ function Example() {
 /** Exported by the package and not documented, with why. The build fails on an export that is in neither list. */
 export const UNDOCUMENTED = {
   SelectItem: 'An option of a Select. See Select.',
+  ListItem: 'A row of a List. See List.',
+  CollapsibleSearch: 'The search of a PageHeader. Use the `search` of PageHeader, or a SearchField.',
+  SpotlightSearch: 'A command palette worked from a keyboard (arrow keys, return, escape), which a phone does not have. Use a SearchField over a List.',
   TabList: 'See Tabs.',
   Tab: 'See Tabs.',
   TabPanel: 'See Tabs.',

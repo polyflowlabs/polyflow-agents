@@ -9,16 +9,16 @@ beside every app the agent builds as `polyflow-ui.js` and `polyflow-ui.css`
 
 | Package | Version | Licence | Copyright |
 |---|---|---|---|
-| @polyflowrobotics/ui-components | 0.0.9 | MIT (see the note below) | Polyflow Robotics |
+| @polyflowrobotics/ui-components | 0.1.0 | MIT | 2023 Drew Swinney |
 | react | 19.3.0 | MIT | Meta Platforms, Inc. and affiliates |
 | react-dom | 19.3.0 | MIT | Meta Platforms, Inc. and affiliates |
 | scheduler | 0.26.0 | MIT | Meta Platforms, Inc. and affiliates |
 | htm | 3.1.1 | Apache-2.0 | Google Inc. |
 | @fortawesome/free-solid-svg-icons (the icons named in `scripts/app-ui/icons.mjs`) | 6.7.2 | icons CC BY 4.0, code MIT | Fonticons, Inc. |
 
-The published `@polyflowrobotics/ui-components` package has no `license`
-field and no licence file. Its owner, who is also this repository's, publishes
-it as MIT.
+`@polyflowrobotics/ui-components` states its licence in its `package.json`
+and carries the text in its `LICENSE` file, which is where the copyright
+line above is read from.
 
 ## Bundled inside @polyflowrobotics/ui-components
 

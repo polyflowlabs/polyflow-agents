@@ -8,11 +8,11 @@
  * the part that is cheap to import anywhere.
  */
 
-export const APP_UI_VERSION = '0.0.9-r1'
+export const APP_UI_VERSION = '0.1.0-r1'
 
 /** What is in the runtime, by package. */
 export const APP_UI_VERSIONS: Readonly<Record<string, string>> = {
-  '@polyflowrobotics/ui-components': '0.0.9',
+  '@polyflowrobotics/ui-components': '0.1.0',
   'react': '19.3.0',
   'react-dom': '19.3.0',
   'scheduler': '0.26.0',
@@ -27,5 +27,5 @@ export interface AppUiFile {
   sha256: string
 }
 
-export const APP_UI_SCRIPT: AppUiFile = { name: 'polyflow-ui.js', size: 1068206, sha256: '7eb7af8065b12195576a3e6c258d4581e9594b8bf4a7c8adacedec353a9a03b2' }
-export const APP_UI_STYLES: AppUiFile = { name: 'polyflow-ui.css', size: 72701, sha256: 'd5d93d5e84312cd2093ab285442c7aab414d4d8971d728fa252f8d4bfb91fea2' }
+export const APP_UI_SCRIPT: AppUiFile = { name: 'polyflow-ui.js', size: 1051932, sha256: '362064be709c1c0eeffbe951a652b4ca46d6c71068e88b47512f1f2acfff9219' }
+export const APP_UI_STYLES: AppUiFile = { name: 'polyflow-ui.css', size: 78172, sha256: 'a92f480d1a45b1ae11128faf3d7afb6c57a46265cca876e6e89187aaab9bbe0c' }

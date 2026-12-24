@@ -1,7 +1,7 @@
 """What `app_ui_reference` answers: the UI runtime's components, as published.
 
 Written by `scripts/build-app-ui.mjs` from the type declarations of
-@polyflowrobotics/ui-components 0.0.9 and from `scripts/app-ui/reference.mjs` — do not edit;
+@polyflowrobotics/ui-components 0.1.0 and from `scripts/app-ui/reference.mjs` — do not edit;
 rebuild. Every example here is rendered by `__tests__/unit/app-ui-runtime.test.ts`
 against the built runtime.
 """
@@ -9,8 +9,8 @@ against the built runtime.
 import json
 
 REFERENCE = json.loads(r'''{
- "version": "0.0.9-r1",
- "library": "@polyflowrobotics/ui-components 0.0.9",
+ "version": "0.1.0-r1",
+ "library": "@polyflowrobotics/ui-components 0.1.0",
  "guide": {
   "setup": [
    "The phone puts two files beside every app: polyflow-ui.css and polyflow-ui.js. Do not put files with those names in `files`; just link them.",
@@ -44,8 +44,8 @@ REFERENCE = json.loads(r'''{
   "notes": [
    "Buttons take onPress, not onClick. Disabled is isDisabled. A checked switch or checkbox is isSelected.",
    "variant is one of \u0027primary\u0027 | \u0027secondary\u0027 | \u0027success\u0027 | \u0027error\u0027 | \u0027warning\u0027 | \u0027gray\u0027 | \u0027transparent\u0027, as a plain string.",
-   "The library styles bare tags: h1 to h3 are very large (96, 64 and 48px), so use class=\"pf-title\" or h5/h6 for headings; p is 16px.",
-   "Use the CSS variables for your own styles, so they follow the theme: --backgroundColor, --backgroundColorSecondary, --fontColor, --fontColorSecondary, --borderColor, --hoverColor, --primary500 (also secondary, success, warning, error, gray; 25 to 900), --borderRadiusMd, --shadowSm.",
+   "The library styles bare tags: h1 to h4 are very large (96, 64, 48 and 32px), so use class=\"pf-title\", PageHeader, or h5/h6 for headings; p is 16px.",
+   "Use the CSS variables for your own styles, so they follow the theme: --backgroundColor, --backgroundColorSecondary, --backgroundColorTertiary, --fontColor, --fontColorSecondary, --fontColorMuted, --borderColor, --hoverColor, --primary500 (also secondary, success, warning, error, gray; 25 to 900), --borderRadiusMd, --shadowSm.",
    "Plain HTML, CSS and JavaScript still work, with or without these files."
   ],
   "example": {
@@ -157,6 +157,10 @@ REFERENCE = json.loads(r'''{
      "type": "Variant",
      "note": "The colour: \u0027primary\u0027 | \u0027secondary\u0027 | \u0027success\u0027 | \u0027error\u0027 | \u0027warning\u0027 | \u0027gray\u0027 | \u0027transparent\u0027. Without it the button is plain."
     },
+    "size": {
+     "type": "Size",
+     "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
+    },
     "children": {
      "type": "React.ReactNode"
     },
@@ -195,7 +199,7 @@ REFERENCE = json.loads(r'''{
      "note": "Milliseconds to wait after typing before onChange is called."
     },
     "label": {
-     "type": "string",
+     "type": "ReactNode",
      "note": "Text above the field."
     },
     "description": {
@@ -245,11 +249,74 @@ REFERENCE = json.loads(r'''{
    },
    "example": "function Example() {\n  const { TextField, Button } = PolyflowUI;\n  const [name, setName] = React.useState(\u0027\u0027);\n  const [greeting, setGreeting] = React.useState(\u0027\u0027);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${TextField} label=\"Your name\" placeholder=\"Ada\" onChange=${setName} />\n      <${Button} variant=\"primary\" isDisabled=${!name.trim()} onPress=${() => setGreeting(\u0027Hello, \u0027 + name.trim())}>Greet<//>\n      <p>${greeting}</p>\n    </div>`;\n}"
   },
+  "TextArea": {
+   "summary": "Several lines of text, with an optional label.",
+   "props": {
+    "debounce": {
+     "type": "number",
+     "note": "Milliseconds to wait after typing before onChange is called."
+    },
+    "label": {
+     "type": "ReactNode",
+     "note": "Text above the field."
+    },
+    "description": {
+     "type": "string",
+     "note": "Small help text under the field."
+    },
+    "errorMessage": {
+     "type": "string",
+     "note": "Shown under the field while isInvalid is true."
+    },
+    "onChange": {
+     "type": "(value: string) => void",
+     "note": "Called with the new text (a string, not an event)."
+    },
+    "placeholder": {
+     "type": "string",
+     "note": "Shown while the field is empty."
+    },
+    "size": {
+     "type": "Size",
+     "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
+    },
+    "rows": {
+     "type": "number",
+     "note": "How many lines tall. Default 4."
+    },
+    "resize": {
+     "type": "\"none\" | \"vertical\" | \"horizontal\" | \"both\"",
+     "note": "Whether the person can drag it larger: \u0027none\u0027, \u0027vertical\u0027, \u0027horizontal\u0027 or \u0027both\u0027."
+    },
+    "defaultValue": {
+     "note": "The starting text. Prefer this to `value`: read the text from onChange."
+    },
+    "value": {
+     "note": "The text, if you control it."
+    },
+    "isDisabled": {
+     "note": "true to disable."
+    },
+    "isRequired": {
+     "note": "true to mark the label as required."
+    },
+    "isInvalid": {
+     "note": "true to show errorMessage."
+    },
+    "name": {
+     "note": "The name of the field in a form."
+    },
+    "aria-label": {
+     "note": "A name for the field when it has no label."
+    }
+   },
+   "example": "function Example() {\n  const { TextArea } = PolyflowUI;\n  const [note, setNote] = React.useState(\u0027\u0027);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${TextArea} label=\"Note\" placeholder=\"What happened today?\" rows=${3} resize=\"none\" onChange=${setNote} />\n      <p class=\"pf-muted\">${note.length} characters</p>\n    </div>`;\n}"
+  },
   "NumberField": {
    "summary": "A number, typed or stepped with − and + buttons.",
    "props": {
     "label": {
-     "type": "string",
+     "type": "ReactNode",
      "note": "Text above the field."
     },
     "description": {
@@ -267,6 +334,9 @@ REFERENCE = json.loads(r'''{
     "size": {
      "type": "Size",
      "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
+    },
+    "unit": {
+     "type": "string"
     },
     "onChange": {
      "type": "(value: number) => void",
@@ -313,6 +383,10 @@ REFERENCE = json.loads(r'''{
      "type": "ReactNode",
      "note": "The text beside the box."
     },
+    "size": {
+     "type": "Size",
+     "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
+    },
     "isSelected": {
      "note": "true when ticked, if you control it."
     },
@@ -337,9 +411,17 @@ REFERENCE = json.loads(r'''{
   "Switch": {
    "summary": "An on/off switch.",
    "props": {
+    "description": {
+     "type": "string",
+     "note": "Small help text under the switch."
+    },
     "children": {
      "type": "ReactNode",
      "note": "The text beside the switch."
+    },
+    "size": {
+     "type": "Size",
+     "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
     },
     "isSelected": {
      "note": "true when on, if you control it."
@@ -357,14 +439,14 @@ REFERENCE = json.loads(r'''{
      "note": "A name for a switch with no text."
     }
    },
-   "example": "function Example() {\n  const { Switch } = PolyflowUI;\n  const [on, setOn] = React.useState(true);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${Switch} isSelected=${on} onChange=${setOn}>Reminders<//>\n      <p>Reminders are ${on ? \u0027on\u0027 : \u0027off\u0027}</p>\n    </div>`;\n}",
-   "notes": "In this version the text goes in children; `label`, `description` and `onToggle` are declared but not used."
+   "example": "function Example() {\n  const { Switch } = PolyflowUI;\n  const [on, setOn] = React.useState(true);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${Switch} isSelected=${on} onChange=${setOn} description=\"One a day, at nine.\">Reminders<//>\n      <p>Reminders are ${on ? \u0027on\u0027 : \u0027off\u0027}</p>\n    </div>`;\n}",
+   "notes": "In this version the text goes in children; `label` and `onToggle` are declared but not used."
   },
   "Select": {
    "summary": "Pick one from a list that opens. Its options are SelectItem.",
    "props": {
     "label": {
-     "type": "string",
+     "type": "React.ReactNode",
      "note": "Text above the control."
     },
     "errorMessage": {
@@ -378,6 +460,12 @@ REFERENCE = json.loads(r'''{
     "size": {
      "type": "Size",
      "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
+    },
+    "zoomScale": {
+     "type": "number"
+    },
+    "variant": {
+     "type": "Variant"
     },
     "selectedKey": {
      "note": "The id of the chosen SelectItem, if you control it."
@@ -416,6 +504,12 @@ REFERENCE = json.loads(r'''{
     "size": {
      "type": "Size",
      "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
+    },
+    "detent": {
+     "type": "number"
+    },
+    "detentThreshold": {
+     "type": "number"
     },
     "value": {
      "note": "The number, if you control it."
@@ -495,6 +589,10 @@ REFERENCE = json.loads(r'''{
   "Alert": {
    "summary": "A one-line notice, with an optional icon.",
    "props": {
+    "className": {
+     "type": "string",
+     "note": "Extra classes."
+    },
     "icon": {
      "type": "IconProp",
      "note": "An icon at the start: PolyflowIcons.circleInfo."
@@ -506,7 +604,7 @@ REFERENCE = json.loads(r'''{
     }
    },
    "example": "function Example() {\n  const { Alert } = PolyflowUI;\n\n  return html`<${Alert} icon=${PolyflowIcons.circleInfo}>Saved on the host, so it is on every phone.<//>`;\n}",
-   "notes": "In this version `variant` has no effect on an Alert: it is always the plain style. Use a Pill or a toast for colour."
+   "notes": "In this version `variant` still has no effect on an Alert: it is always the plain style. Use a Pill or a toast for colour."
   },
   "Pill": {
    "summary": "A small rounded tag: a status or a category.",
@@ -629,7 +727,7 @@ REFERENCE = json.loads(r'''{
    "summary": "A dialog over the page, with a title and a close button.",
    "props": {
     "title": {
-     "type": "string",
+     "type": "ReactNode",
      "required": true,
      "note": "Required. The heading."
     },
@@ -651,6 +749,10 @@ REFERENCE = json.loads(r'''{
      "type": "() => void",
      "note": "Called when the close button is tapped."
     },
+    "accentColor": {
+     "type": "string",
+     "note": "A CSS colour for the icon, for example \u0027var(--error500)\u0027."
+    },
     "isDismissable": {
      "note": "true to also close when the person taps outside."
     }
@@ -671,6 +773,9 @@ REFERENCE = json.loads(r'''{
     "variant": {
      "type": "Variant",
      "note": "The colour of the button: \u0027primary\u0027 | \u0027secondary\u0027 | \u0027success\u0027 | \u0027error\u0027 | \u0027warning\u0027 | \u0027gray\u0027 | \u0027transparent\u0027."
+    },
+    "size": {
+     "type": "Size"
     },
     "placement": {
      "type": "Placement",
@@ -724,6 +829,9 @@ REFERENCE = json.loads(r'''{
     "variant": {
      "type": "Variant",
      "note": "The colour of the button: \u0027primary\u0027 | \u0027secondary\u0027 | \u0027success\u0027 | \u0027error\u0027 | \u0027warning\u0027 | \u0027gray\u0027 | \u0027transparent\u0027."
+    },
+    "size": {
+     "type": "Size"
     },
     "placement": {
      "type": "Placement",
@@ -820,10 +928,201 @@ REFERENCE = json.loads(r'''{
     },
     "onChange": {
      "note": "Called with the text as it is typed."
+    },
+    "defaultValue": {
+     "note": "The starting text."
+    },
+    "value": {
+     "note": "The text, if you control it."
+    },
+    "onSubmit": {
+     "note": "Called with the text when the person presses return."
+    },
+    "onClear": {
+     "note": "Called when the field is cleared."
+    },
+    "isDisabled": {
+     "note": "true to disable."
+    },
+    "aria-label": {
+     "note": "A name for the field. Default: the placeholder."
     }
    },
-   "example": "function Example() {\n  const { SearchField } = PolyflowUI;\n  const [query, setQuery] = React.useState(\u0027\u0027);\n  const fruit = [\u0027Apple\u0027, \u0027Banana\u0027, \u0027Cherry\u0027].filter(name => name.toLowerCase().includes(query.toLowerCase()));\n\n  return html`\n    <div class=\"pf-stack\">\n      <${SearchField} placeholder=\"Search fruit\" icon=${PolyflowIcons.magnifyingGlass} onChange=${setQuery} />\n      <p>${fruit.join(\u0027, \u0027) || \u0027Nothing matches\u0027}</p>\n    </div>`;\n}",
-   "notes": "In this version only the props listed here are used; the field cannot be given a value."
+   "example": "function Example() {\n  const { SearchField } = PolyflowUI;\n  const [query, setQuery] = React.useState(\u0027\u0027);\n  const fruit = [\u0027Apple\u0027, \u0027Banana\u0027, \u0027Cherry\u0027].filter(name => name.toLowerCase().includes(query.toLowerCase()));\n\n  return html`\n    <div class=\"pf-stack\">\n      <${SearchField} placeholder=\"Search fruit\" icon=${PolyflowIcons.magnifyingGlass} onChange=${setQuery} />\n      <p>${fruit.join(\u0027, \u0027) || \u0027Nothing matches\u0027}</p>\n    </div>`;\n}"
+  },
+  "SegmentedToggle": {
+   "summary": "Pick one of two to four choices that are all in view: the control for switching a view.",
+   "props": {
+    "options": {
+     "type": "SegmentedToggleOption<T>[]",
+     "required": true,
+     "note": "Required. The choices, in order: a list of { value, label }."
+    },
+    "value": {
+     "type": "T",
+     "required": true,
+     "note": "Required. The value of the chosen option."
+    },
+    "onChange": {
+     "type": "(value: T) => void",
+     "required": true,
+     "note": "Required. Called with the value of the option that was tapped."
+    },
+    "className": {
+     "type": "string",
+     "note": "Extra classes."
+    },
+    "aria-label": {
+     "type": "string",
+     "note": "A name for the group."
+    }
+   },
+   "example": "function Example() {\n  const { SegmentedToggle } = PolyflowUI;\n  const [period, setPeriod] = React.useState(\u0027week\u0027);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${SegmentedToggle} aria-label=\"Period\" value=${period} onChange=${setPeriod} options=${[\n        { value: \u0027day\u0027, label: \u0027Day\u0027 },\n        { value: \u0027week\u0027, label: \u0027Week\u0027 },\n        { value: \u0027month\u0027, label: \u0027Month\u0027 }\n      ]} />\n      <p>Showing this ${period}</p>\n    </div>`;\n}",
+   "notes": "It is as wide as its labels need, so keep the labels to a word each."
+  },
+  "ButtonGroup": {
+   "summary": "A row of joined buttons, one of them chosen. Each can show an icon, a word, or both.",
+   "props": {
+    "items": {
+     "type": "ButtonGroupItem[]",
+     "required": true,
+     "note": "Required. The buttons, in order: a list of { id, label?, icon? }. `icon` is an element, not a PolyflowIcons value."
+    },
+    "value": {
+     "type": "string",
+     "required": true,
+     "note": "Required. The id of the chosen button."
+    },
+    "onChange": {
+     "type": "(id: string) => void",
+     "required": true,
+     "note": "Required. Called with the id of the button that was tapped."
+    },
+    "className": {
+     "type": "string",
+     "note": "Extra classes."
+    },
+    "variant": {
+     "type": "Variant",
+     "note": "The colour: \u0027primary\u0027 | \u0027secondary\u0027 | \u0027success\u0027 | \u0027error\u0027 | \u0027warning\u0027 | \u0027gray\u0027 | \u0027transparent\u0027."
+    }
+   },
+   "example": "function Example() {\n  const { ButtonGroup } = PolyflowUI;\n  const [view, setView] = React.useState(\u0027list\u0027);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${ButtonGroup} value=${view} onChange=${setView} items=${[\n        { id: \u0027list\u0027, label: \u0027List\u0027 },\n        { id: \u0027grid\u0027, label: \u0027Grid\u0027 }\n      ]} />\n      <p>Laid out as a ${view}</p>\n    </div>`;\n}",
+   "notes": "For choices that are words, SegmentedToggle reads better. Each item also takes a `tooltip`, which shows on hover and so not on a phone."
+  },
+  "SplitButton": {
+   "summary": "A button with a second, smaller button joined to it that opens a menu of related actions.",
+   "props": {
+    "children": {
+     "type": "React.ReactNode",
+     "note": "What the main button shows."
+    },
+    "variant": {
+     "type": "Variant",
+     "note": "The colour of both buttons: \u0027primary\u0027 | \u0027secondary\u0027 | \u0027success\u0027 | \u0027error\u0027 | \u0027warning\u0027 | \u0027gray\u0027 | \u0027transparent\u0027."
+    },
+    "hideArrow": {
+     "type": "boolean",
+     "note": "true to leave out the pointer on the menu."
+    },
+    "actions": {
+     "type": "MenuButtonAction<T>[]",
+     "note": "The menu: a list of { label, onClick, icon?, iconColor?, disabled?, hidden? }."
+    },
+    "onPress": {
+     "note": "Called when the main button is tapped."
+    },
+    "isDisabled": {
+     "note": "true to disable the main button."
+    }
+   },
+   "example": "function Example() {\n  const { SplitButton } = PolyflowUI;\n  const [last, setLast] = React.useState(\u0027nothing yet\u0027);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${SplitButton} variant=\"primary\" onPress=${() => setLast(\u0027save\u0027)} actions=${[\n        { label: \u0027Save a copy\u0027, icon: PolyflowIcons.copy, onClick: () => setLast(\u0027copy\u0027) },\n        { label: \u0027Discard\u0027, icon: PolyflowIcons.trash, onClick: () => setLast(\u0027discard\u0027) }\n      ]}>Save<//>\n      <p>Chose: ${last}</p>\n    </div>`;\n}"
+  },
+  "List": {
+   "summary": "A bordered list of rows. Its rows are ListItem: a picture, the content, and something at the end.",
+   "props": {
+    "children": {
+     "type": "ReactNode",
+     "note": "ListItem elements, each with a `key`."
+    },
+    "className": {
+     "type": "string",
+     "note": "Extra classes."
+    }
+   },
+   "example": "function Example() {\n  const { List, ListItem, Pill } = PolyflowUI;\n  const [chosen, setChosen] = React.useState(\u0027milk\u0027);\n  const items = [\n    { id: \u0027milk\u0027, name: \u0027Milk\u0027, amount: \u00272 l\u0027 },\n    { id: \u0027eggs\u0027, name: \u0027Eggs\u0027, amount: \u002712\u0027 }\n  ];\n\n  return html`\n    <div class=\"pf-stack\">\n      <${List}>\n        ${items.map(item => html`\n          <${ListItem} key=${item.id} selected=${item.id === chosen} onClick=${() => setChosen(item.id)}\n            trailing=${html`<${Pill} variant=\"gray\">${item.amount}<//>`}>${item.name}<//>`)}\n      <//>\n      <p>Chosen: ${chosen}</p>\n    </div>`;\n}",
+   "notes": "ListItem takes: children (the content), onClick (makes the whole row a button; note onClick, not onPress), selected (true to draw it as chosen), image (an element at the start, such as an Avatar or an icon), showImage (false to hide it) and trailing (an element at the end, such as a Pill or an IconMenuButton), and className. Do not put a button inside a row that has onClick."
+  },
+  "ValueLabel": {
+   "summary": "One line of a summary: a name in bold at the start and its value at the end, such as \"Distance\" and \"5.2 km\".",
+   "props": {
+    "label": {
+     "type": "string",
+     "required": true,
+     "note": "Required. The name."
+    },
+    "value": {
+     "type": "ReactNode",
+     "required": true,
+     "note": "Required. What it is: text, a number or an element."
+    },
+    "size": {
+     "type": "Size",
+     "note": "\u0027regular\u0027 (default) or \u0027small\u0027."
+    }
+   },
+   "example": "function Example() {\n  const { ValueLabel } = PolyflowUI;\n\n  return html`\n    <div class=\"pf-stack\">\n      <${ValueLabel} label=\"Distance\" value=\"5.2 km\" />\n      <${ValueLabel} label=\"Time\" value=\"28 min\" />\n    </div>`;\n}"
+  },
+  "PageHeader": {
+   "summary": "The top of a screen: a title, an optional count beside it, an optional search, and room for buttons at the end. It has a line under it and its own padding at the sides.",
+   "props": {
+    "title": {
+     "type": "ReactNode",
+     "required": true,
+     "note": "Required. The heading."
+    },
+    "count": {
+     "type": "number",
+     "note": "A number shown beside the title, for example how many items are listed."
+    },
+    "search": {
+     "type": "PageHeaderSearch",
+     "note": "Adds a search field: { placeholder, onChange: text => …, debounce? }."
+    },
+    "collapseSearch": {
+     "type": "boolean",
+     "note": "true to show the search as an icon that opens into a field when tapped. Use it on a phone whenever there are also actions."
+    },
+    "actions": {
+     "type": "ReactNode",
+     "note": "Elements at the end, such as a Button."
+    },
+    "className": {
+     "type": "string",
+     "note": "Extra classes."
+    }
+   },
+   "example": "function Example() {\n  const { PageHeader, Button } = PolyflowUI;\n  const [query, setQuery] = React.useState(\u0027\u0027);\n  const fruit = [\u0027Apple\u0027, \u0027Banana\u0027, \u0027Cherry\u0027].filter(name => name.toLowerCase().includes(query.toLowerCase()));\n\n  return html`\n    <div class=\"pf-stack\">\n      <${PageHeader} title=\"Fruit\" count=${fruit.length} collapseSearch\n        search=${{ placeholder: \u0027Search fruit\u0027, onChange: setQuery }}\n        actions=${html`<${Button} variant=\"primary\" aria-label=\"Add\" onPress=${() => {}}>+<//>`} />\n      <p>${fruit.join(\u0027, \u0027) || \u0027Nothing matches\u0027}</p>\n    </div>`;\n}"
+  },
+  "Lightbox": {
+   "summary": "One picture over the whole page, with a close button. Draw it only while it is open.",
+   "props": {
+    "src": {
+     "type": "string",
+     "required": true,
+     "note": "Required. The picture: a file of the app (\"img/map.png\"), a data: URL, or an address on a domain the app was allowed."
+    },
+    "alt": {
+     "type": "string",
+     "note": "What the picture shows, in words."
+    },
+    "onClose": {
+     "type": "() => void",
+     "required": true,
+     "note": "Required. Called when the person taps the close button or outside the picture. Stop drawing the Lightbox then."
+    }
+   },
+   "example": "function Example() {\n  const { Lightbox, Button } = PolyflowUI;\n  const [open, setOpen] = React.useState(false);\n  const picture = \u0027data:image/svg+xml,\u0027 + encodeURIComponent(\u0027<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"240\"><rect width=\"320\" height=\"240\" fill=\"#4f46e5\"/></svg>\u0027);\n\n  return html`\n    <div class=\"pf-stack\">\n      <${Button} onPress=${() => setOpen(true)}>View picture<//>\n      ${open ? html`<${Lightbox} src=${picture} alt=\"A blue rectangle\" onClose=${() => setOpen(false)} />` : null}\n    </div>`;\n}"
   },
   "ToastProvider": {
    "summary": "Short messages that appear and go away. Use PolyflowApp.useToast(); the provider is already set up by PolyflowApp.mount.",
@@ -864,6 +1163,9 @@ REFERENCE = json.loads(r'''{
  },
  "leftOut": {
   "SelectItem": "An option of a Select. See Select.",
+  "ListItem": "A row of a List. See List.",
+  "CollapsibleSearch": "The search of a PageHeader. Use the `search` of PageHeader, or a SearchField.",
+  "SpotlightSearch": "A command palette worked from a keyboard (arrow keys, return, escape), which a phone does not have. Use a SearchField over a List.",
   "TabList": "See Tabs.",
   "Tab": "See Tabs.",
   "TabPanel": "See Tabs.",
