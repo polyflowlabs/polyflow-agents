@@ -28,6 +28,10 @@ describe('a navigation inside an app', () => {
     expect(judge(`file:///private${ROOT.slice('file://'.length)}index.html`)).toEqual({ action: 'allow' })
   })
 
+  it('is allowed when the folders above the app\'s have a name that needed escaping', () => {
+    expect(judge(`file:///Users/Some%20One/Library/Caches${rules.rootMarker}index.html`)).toEqual({ action: 'allow' })
+  })
+
   it.each([
     ['a file of the app that is not a page', `${ROOT}logo.svg`],
     ['a script of the app', `${ROOT}app.js`],

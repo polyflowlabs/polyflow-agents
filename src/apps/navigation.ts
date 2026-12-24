@@ -50,17 +50,19 @@ function pageOf(url: string, rules: AppNavigationRules): string | null {
 
   const address = url.replace(/[?#].*$/, '')
 
-  // The app's own paths are plain ASCII with nothing to escape, so an
-  // escape or a climb in the address is not one of them.
-  if (address.includes('%') || address.includes('\\') || address.includes('/../') || address.includes('/./')) return null
+  if (address.includes('\\') || address.includes('/../') || address.includes('/./')) return null
 
   const at = address.indexOf(rules.rootMarker)
 
   if (at === -1 || !rules.rootMarker.startsWith('/') || !rules.rootMarker.endsWith('/')) return null
 
+  // From the marker on, the path is this app's own: plain ASCII with
+  // nothing to escape, so an escape there is not one of its pages. Ahead of
+  // the marker is the phone's business — a simulator's cache folder can sit
+  // under a home directory with a space in its name.
   const path = address.slice(at + rules.rootMarker.length)
 
-  return rules.pages.includes(path) ? path : null
+  return !path.includes('%') && rules.pages.includes(path) ? path : null
 }
 
 /**
