@@ -118,7 +118,7 @@ The app shows one server with two agents.
 |---|---|---|
 | Model | The local one | The provider you connect |
 | Memory | The store: your mail and calendar | Its own notes; no key to the store |
-| Tools | Memory, questions, and building apps | Shell, files, code, computer use, web, skills, and building apps |
+| Tools | Memory, questions, building apps, and handing a task to the cloud agent | Shell, files, code, computer use, web, skills, and building apps |
 | Where its tools run | Nowhere: it has none that run | The sandbox |
 
 ```bash
@@ -130,6 +130,25 @@ It asks for the key without showing it, and the key goes straight into a
 volume that one no-network step can write and Hermes can only read. The cloud
 agent appears after that; until then there is only the private one.
 `disconnect-cloud` forgets the key and keeps the conversations.
+
+**One agent to talk to.** Once the cloud agent is connected, the private
+agent can hand it a task that is hard and not private, such as building an
+app. It writes the task; your phone shows you that exact text and asks; if you
+allow it, the cloud agent does the work in its own conversation and sandbox
+and the private agent tells you what came back. Nothing is sent before you
+allow it, and only the text you read is sent: not the conversation, not the
+agent's memory, no files. Each project can be set to ask every time (the
+default), to allow without asking, or never to hand off. General always asks.
+An app the cloud agent builds this way opens under the cloud agent, never the
+private one.
+
+Be clear about what this is. The private agent is the one that reads your
+mail, and it writes the text. It is told never to put anything from mail,
+calendar, contacts or notes in a task, but it is a small model and nothing
+checks its work except you, reading the card. In a project set to allow
+without asking, nothing does. The tool exists only for the private agent and
+only while a cloud agent is connected; the cloud agent is given nothing new
+and cannot call it.
 
 **What keeps the cloud agent from your mail.** Both agents are one Hermes
 process in one container, which holds the store's key. So the rule is about

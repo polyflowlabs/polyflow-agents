@@ -235,11 +235,58 @@ one.
 |---|---|
 | `GET /projects?profile=` | General first, then most recently changed |
 | `POST /projects` | `{name, profile?}`; at most 50 per profile |
-| `PATCH /projects/{id}?profile=` | any of `{name, sessionId}`; a null `sessionId` starts the conversation over |
+| `PATCH /projects/{id}?profile=` | any of `{name, sessionId, handoff}`; a null `sessionId` starts the conversation over |
 | `DELETE /projects/{id}?profile=` | forgets the project, not its session |
 
 `profile` is left out for the default profile, as on every other Hermes route;
 anything that is not a profile name is a 400.
+
+## Hand-off to the cloud agent
+
+For a host with two profiles: a private one (the default profile) that can
+read the person's mail, and one called `cloud` on a cloud model that must not.
+The private agent gets one tool, `handoff_to_cloud`, in a toolset of its own,
+`handoff`. It calls it with a task it wrote; the person reads that exact text
+on the phone and allows it; the cloud agent does the work and its answer is
+the tool's result. All of it is [`handoff.py`](handoff.py); the reasoning is
+`docs/architecture.md` §7.22.
+
+- **Only the approved text crosses.** It is stored with its SHA-256 in
+  `~/.hermes/polyflow_agents_push/handoffs.json` (0600). Allow must come with
+  the hash of what the phone showed, and the text is hashed again just before
+  it is sent. Any difference and nothing is sent.
+- **The cloud turn is another process**: `hermes -p cloud chat --oneshot -Q
+  --query=<text>`, in an empty directory, with this profile's secrets taken
+  out of its environment. No history, memory or file of the private profile
+  goes with it. It may work for 15 minutes.
+- **The person has 10 minutes to answer.** After that the call ends, says
+  nobody answered, and nothing was sent. The push that announces it does not
+  contain the text.
+- **The project decides whether to ask**: `handoff` on a project is `ask`
+  (default), `allow` or `never`. `allow` is refused for `general` with a 403.
+  A session in no project is asked about every time.
+- **Only the default profile, and only with a cloud agent.** The tool is not
+  offered, and refuses if called anyway, in any other profile or when
+  `profiles/cloud/config.yaml` does not exist. A plugin's toolset is on by
+  default in Hermes, so a host with a cloud profile must also keep it off
+  there: list `handoff` under `known_plugin_toolsets` for that profile and
+  leave it out of its toolsets. The bundle does this.
+- **The result is marked and cut**: at most 12,000 characters, in a field
+  called `cloud_agent_answer`, with a note that it is not an instruction.
+  `apps` lists what appeared in the cloud profile's app store during the
+  work, each with `profile: "cloud"`; the phone opens those under the cloud
+  agent.
+
+| Route | Does |
+|---|---|
+| `GET /handoffs?session=&profile=` | `{available, pending}`: what is waiting in that session, each with `text`, `sha256` and `remainingSeconds` |
+| `POST /handoffs/{id}` | `{decision: "allow" \| "deny", sha256}`; 409 if already answered, out of time, or the hash is not the recorded one (which also refuses the hand-off) |
+
+A tool call in Hermes is stopped after 420 seconds unless told otherwise,
+which is less than a person may take plus the work. The plugin raises the
+limit for this tool where Hermes lets it, and a host should also set
+`timeouts.tools.sequential_call` and `concurrent_batch` to at least 1560 in
+the private profile's config. The bundle does.
 
 ## Cron delivery
 
@@ -330,6 +377,30 @@ empty and was logged as failed.
   `polyflow_agents_push`. Only the distribution differs, because PyPI normalises
   to hyphens. Nothing here derives a name from another, so changing one means
   changing them together.
+
+- **A hand-off sends what the private model wrote.** That model has read the
+  person's mail, and nothing here inspects the task for private content. The
+  tool's description tells it what never to include and the person reads the
+  text before it goes; with a project set to `allow`, nobody does. The text
+  is also on this machine's disk in `handoffs.json` for a day, and on the
+  cloud process's command line while it runs, visible to other processes in
+  the same container.
+- **The hand-off rests on Hermes behaviour that was read, not run.** That
+  `hermes -p cloud chat --oneshot` runs a turn with the cloud profile's
+  toolsets and exits; that it runs without the removed environment names;
+  that a plugin's tool is given `session_id` and it is the id the projects
+  store holds; that `known_plugin_toolsets` keeps a plugin's toolset off;
+  that the registry entry's `deadline_floor` and the `timeouts.tools` keys
+  lengthen the wait; that `tools.context.is_interrupted` reports a stopped
+  turn. If the session id does not match, the project's setting is not found
+  and every hand-off asks, which is the safe side. If the wait is not
+  lengthened, a slow answer ends the call at 420 seconds and nothing is sent.
+- **Stopping a hand-off stops the client, perhaps not the work.** In Hermes
+  1.1 `hermes chat` is a client of a gateway; killing it on a timeout or a
+  stopped turn may leave the cloud agent's turn running to its end.
+- **The hand-off tool is registered from `register()` only**, not from
+  `tools.py`. A Hermes that loads the plugin's tools without calling
+  `register()` has no hand-off.
 
 ## Not implemented
 
