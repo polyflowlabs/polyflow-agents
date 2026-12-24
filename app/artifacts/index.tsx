@@ -8,6 +8,7 @@ import { useBackend, useConnectionFault, useConnectionState } from '@/state/Conn
 import { useAgentScopedRoute } from '@/state/agent-scope'
 import { useSelectedAgent } from '@/state/agents'
 import { artifactsNotInstalled, supportsApps, useArtifactActions, useArtifacts } from '@/state/artifacts'
+import { useProjectsState } from '@/state/projects'
 import { useSessions } from '@/state/queries'
 import { useSidebar } from '@/state/sidebar'
 import { withAgent } from '@/ui/components/AgentGate'
@@ -51,7 +52,8 @@ function ArtifactsScreen() {
   const connection = useConnectionState()
   const fault = useConnectionFault()
   const openSidebar = useSidebar(store => store.show)
-  const { session } = useLocalSearchParams<{ session?: string }>()
+  const { session, project } = useLocalSearchParams<{ session?: string; project?: string }>()
+  const scoped = Boolean(session || project)
   const scope = agent.scope ?? ''
 
   // Scoped to a session, this screen holds an id that only resolves against
@@ -63,10 +65,13 @@ function ArtifactsScreen() {
   /** The HTML artifact being previewed as a page, if any. */
   const [preview, setPreview] = useState<Artifact | null>(null)
 
-  const artifacts = useArtifacts(scope, stale ? null : backend, session ? { sessionId: session } : {})
+  const artifacts = useArtifacts(scope, stale ? null : backend, project ? { projectId: project } : session ? { sessionId: session } : {})
   const actions = useArtifactActions(scope, stale ? null : backend)
   const sessions = useSessions(scope, session ? backend : null)
   const sessionTitle = session ? sessions.data?.find(row => row.id === session)?.title : undefined
+  // Which project, in the body under the header, as a session's name is.
+  const projects = useProjectsState(scope, project ? backend : null)
+  const scopeTitle = project ? projects.projects.find(row => row.id === project)?.name : sessionTitle
 
   const groups = useMemo(
     () => groupArtifactsByDay((artifacts.data?.artifacts ?? []).filter(artifact => matchesArtifactFilter(artifact, filter))),
@@ -101,17 +106,17 @@ function ArtifactsScreen() {
           second line there lands on the filter chips. The session's name
           goes in the body instead, where it scrolls with everything else. */}
       <ScreenHeader
-        title={session ? 'Session artifacts' : 'Artifacts'}
-        {...(session ? { onBack: () => router.back() } : { onMenu: openSidebar })}
+        title={project ? 'Project artifacts' : session ? 'Session artifacts' : 'Artifacts'}
+        {...(scoped ? { onBack: () => router.back() } : { onMenu: openSidebar })}
       />
 
       <ScrollView
         contentContainerStyle={[styles.body, { paddingTop: headerInset, paddingBottom: insets.bottom + 24 }]}
         refreshControl={<RefreshControl refreshing={artifacts.isFetching} onRefresh={() => void artifacts.refetch()} />}
       >
-        {sessionTitle ? (
+        {scopeTitle ? (
           <Text variant="secondary" numberOfLines={1} style={styles.scopeLabel}>
-            {sessionTitle}
+            {scopeTitle}
           </Text>
         ) : null}
 
@@ -144,7 +149,7 @@ function ArtifactsScreen() {
 
         {artifacts.data ? (
           groups.length === 0 ? (
-            <EmptyState scoped={Boolean(session)} filtered={filter !== 'all'} agentName={agent.displayName} />
+            <EmptyState scoped={scoped} filtered={filter !== 'all'} agentName={agent.displayName} />
           ) : (
             groups.map(group => (
               <View key={group.label} style={styles.group}>

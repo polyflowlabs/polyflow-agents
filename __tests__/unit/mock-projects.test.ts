@@ -22,6 +22,14 @@ function clock(start = 1_000_000) {
 }
 
 describe('the demo agent\'s projects', () => {
+  it('remembers the conversations a project has had, current first', () => {
+    const store = createMockProjects({ exampleSessionId: 'ses-1' })
+
+    expect(store.list()[1].sessionIds).toEqual(['ses-1'])
+    expect(store.update('p-homelab0', { sessionId: null }).sessionIds).toEqual(['ses-1'])
+    expect(store.update('p-homelab0', { sessionId: 'ses-2' }).sessionIds).toEqual(['ses-2', 'ses-1'])
+  })
+
   it('starts with General and one example, General first', () => {
     const projects = createMockProjects({ exampleSessionId: 'ses-1' }).list()
 

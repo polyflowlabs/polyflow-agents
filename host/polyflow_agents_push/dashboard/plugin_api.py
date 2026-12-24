@@ -322,8 +322,13 @@ async def list_artifacts(
     limit: int = 50,
     offset: int = 0,
     profile: str | None = None,
+    project: str | None = None,
 ) -> Dict[str, Any]:
     """Newest first. `session` is the *stored* id the app opens a chat by.
+
+    `project` asks for what a project has produced: the artifacts of every
+    conversation it has had, the current one and the ones it started fresh
+    from. A project this profile does not have is a 404.
 
     `profile` is the one the phone names on every request. It only decides
     which apps are listed — an app opens under the agent that built it and
@@ -332,8 +337,21 @@ async def list_artifacts(
     if kind is not None and kind not in _ARTIFACT_KINDS:
         raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(_ARTIFACT_KINDS)}")
 
+    session_ids = None
+
+    if project:
+        session_ids = projects.sessions_of(_project_profile(profile, None), project)
+
+        if session_ids is None:
+            raise HTTPException(status_code=404, detail="no such project")
+
     rows, total = artifacts.list_rows(
-        session_id=session or None, kind=kind, limit=limit, offset=offset, profile=_app_profile(profile)
+        session_id=session or None,
+        kind=kind,
+        limit=limit,
+        offset=offset,
+        profile=_app_profile(profile),
+        session_ids=session_ids,
     )
     share_base = _route_prefix(request, "/artifacts")
 

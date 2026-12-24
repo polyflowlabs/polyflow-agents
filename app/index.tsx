@@ -7,11 +7,13 @@ import { StyleSheet, View } from 'react-native'
 import { useBackend, useConnectionState } from '@/state/ConnectionProvider'
 import { useSelectedAgent, useSelectedAgentOrNull } from '@/state/agents'
 import type { PickedImage } from '@/platform/image-attachments'
+import { projectArtifactsQuery, projectArtifactsRoute, supportsArtifacts, useArtifacts } from '@/state/artifacts'
 import { useChatInbox } from '@/state/chat-inbox'
 import { useCurrentProject, useProjectActions, useProjectsState } from '@/state/projects'
 import { useCreateSession } from '@/state/queries'
 import { useSheet } from '@/state/sheet'
 import { useSidebar } from '@/state/sidebar'
+import { ArtifactsButton } from '@/ui/components/ArtifactsButton'
 import { ChatView } from '@/ui/components/ChatView'
 import { Composer } from '@/ui/components/Composer'
 import { AgentGlyph } from '@/ui/components/Icon'
@@ -87,6 +89,10 @@ export default function HomeScreen() {
   const current = useCurrentProject(maybeAgent?.id ?? '', projects.projects)
   const project = projects.availability === 'available' ? current : null
   const { update: updateProject } = useProjectActions(scope, backend)
+  const artifactsQuery = project ? projectArtifactsQuery(project) : null
+  // Asked for even with nothing to ask, as a hook must be; a null backend is
+  // how the query is told to stay idle.
+  const projectArtifacts = useArtifacts(scope, artifactsQuery ? backend : null, artifactsQuery ?? {})
   const changeProject = updateProject.mutate
 
   /**
@@ -135,8 +141,18 @@ export default function HomeScreen() {
     if (project) openSheet({ kind: 'project', projectId: project.id })
   }
 
+  // What the project has produced sits beside its options, one tap from the
+  // conversation, on a host that keeps artifacts. The count is the project's,
+  // not the conversation's: starting fresh does not empty it.
+  const artifactsRoute = project && supportsArtifacts(backend) ? projectArtifactsRoute(project) : null
+
   const projectButton = (
-    <IconButton name="ellipsis" accessibilityLabel="Project options" edge="right" outlined onPress={openProject} />
+    <View style={styles.headerActions}>
+      {artifactsRoute ? (
+        <ArtifactsButton count={projectArtifacts.data?.total ?? 0} of="this project" edge="none" onPress={() => router.push(artifactsRoute as never)} />
+      ) : null}
+      <IconButton name="ellipsis" accessibilityLabel="Project options" edge="right" outlined onPress={openProject} />
+    </View>
   )
 
   if (project?.sessionId) {
@@ -148,6 +164,7 @@ export default function HomeScreen() {
         sessionId={project.sessionId}
         title={project.name}
         headerRight={projectButton}
+        {...(artifactsRoute ? { headerSideWidth: HEADER_ACTIONS_WIDTH } : {})}
         takesInbox={focused}
         onMissing={forgetSession}
       />
@@ -226,6 +243,7 @@ export default function HomeScreen() {
         title={project ? project.name : 'New session'}
         onMenu={openSidebar}
         {...(project ? { right: projectButton } : {})}
+        {...(artifactsRoute ? { sideWidth: HEADER_ACTIONS_WIDTH } : {})}
       />
 
       <KeyboardInset style={styles.flex}>
@@ -283,7 +301,11 @@ export default function HomeScreen() {
   )
 }
 
+/** Two 44px actions and the gap between them, less the trailing one's overhang. */
+const HEADER_ACTIONS_WIDTH = 88
+
 const styles = StyleSheet.create({
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   screen: { flex: 1 },
   flex: { flex: 1 },
   body: { flex: 1, paddingHorizontal: 16, paddingTop: 14, gap: 13 },

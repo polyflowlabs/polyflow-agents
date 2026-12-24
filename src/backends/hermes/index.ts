@@ -1190,6 +1190,7 @@ export class HermesBackend implements AgentBackend {
   async listArtifacts(query: ArtifactQuery = {}): Promise<ArtifactPage> {
     const page = await this.rest.listArtifacts({
       session: query.sessionId,
+      project: query.projectId,
       kind: query.kind,
       limit: query.limit ?? 100,
       offset: query.offset

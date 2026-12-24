@@ -770,8 +770,16 @@ export class MockBackend implements AgentBackend {
   async listArtifacts(query: ArtifactQuery = {}): Promise<ArtifactPage> {
     await tick(120)
 
+    // A project's artifacts are those of every conversation it has had.
+    const ofProject = query.projectId ? (this.projects.list().find(project => project.id === query.projectId)?.sessionIds ?? []) : null
+
     const all = this.seededArtifacts()
-      .filter(artifact => (!query.sessionId || artifact.sessionId === query.sessionId) && (!query.kind || artifact.kind === query.kind))
+      .filter(
+        artifact =>
+          (!query.sessionId || artifact.sessionId === query.sessionId) &&
+          (!ofProject || (artifact.sessionId != null && ofProject.includes(artifact.sessionId))) &&
+          (!query.kind || artifact.kind === query.kind)
+      )
       .sort((a, b) => b.updatedAt - a.updatedAt)
     const offset = query.offset ?? 0
 

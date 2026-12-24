@@ -7,6 +7,7 @@ import { describe, expect, it } from '@jest/globals'
 
 import { toProject, toProjectResult, toProjects } from '@/backends/hermes/projects'
 import { HermesRest } from '@/backends/hermes/rest'
+import { projectArtifactsQuery, projectArtifactsRoute } from '@/state/artifacts'
 
 describe('toProject', () => {
   it('maps a row, with its time in milliseconds', () => {
@@ -17,6 +18,13 @@ describe('toProject', () => {
       updatedAt: 1_700_000_100_000,
       isDefault: false
     })
+  })
+
+  it('keeps the conversations a project has had, where the host lists them', () => {
+    expect(toProject({ id: 'p-1', name: 'A', sessionId: 's2', sessionIds: ['s2', 's1', '', 7] })?.sessionIds).toEqual(['s2', 's1'])
+    expect(toProject({ id: 'p-1', name: 'A', sessionId: null, sessionIds: [] })?.sessionIds).toEqual([])
+    // An older host says nothing, and that is not the same as "none".
+    expect(toProject({ id: 'p-1', name: 'A', sessionId: 's2' })).not.toHaveProperty('sessionIds')
   })
 
   it('knows the default project by its id', () => {
@@ -137,5 +145,27 @@ describe('HermesRest projects', () => {
     const fetchImpl = (async () => new Response('{"detail":"Not Found"}', { status: 404 })) as typeof fetch
 
     await expect(new HermesRest({ host: 'hermes.test:9119', fetchImpl }).listProjects()).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe('what to ask for to see a project\'s artifacts', () => {
+  it('asks for the whole project where the host keeps its conversations', () => {
+    expect(projectArtifactsQuery({ id: 'p-1', sessionId: null, sessionIds: [] })).toEqual({ projectId: 'p-1' })
+    expect(projectArtifactsRoute({ id: 'p-1', sessionId: 's2', sessionIds: ['s2', 's1'] })).toEqual({ pathname: '/artifacts', params: { project: 'p-1' } })
+  })
+
+  it('asks an older host for the current conversation, and for nothing without one', () => {
+    expect(projectArtifactsQuery({ id: 'p-1', sessionId: 's2' })).toEqual({ sessionId: 's2' })
+    expect(projectArtifactsRoute({ id: 'p-1', sessionId: 's2' })).toEqual({ pathname: '/artifacts', params: { session: 's2' } })
+    expect(projectArtifactsQuery({ id: 'p-1', sessionId: null })).toBeNull()
+    expect(projectArtifactsRoute({ id: 'p-1', sessionId: null })).toBeNull()
+  })
+
+  it('names the project in the request', async () => {
+    const { fetchImpl, calls } = recordingFetch({ artifacts: [], total: 0 })
+
+    await new HermesRest({ host: 'hermes.test:9119', fetchImpl }).listArtifacts({ project: 'p-1', limit: 5 })
+
+    expect(calls[0].url).toContain('project=p-1')
   })
 })

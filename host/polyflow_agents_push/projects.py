@@ -43,6 +43,8 @@ STORE_FILENAME = "projects.json"
 # removed: an app with no project to select has nowhere to land.
 GENERAL_ID = "general"
 GENERAL_NAME = "General"
+# How many earlier conversations a project remembers (`_remember_session`).
+PAST_SESSIONS_KEPT = 200
 
 MAX_PER_PROFILE = 50
 MAX_NAME_LENGTH = 60
@@ -228,6 +230,42 @@ def _ensure_general(rows: List[Dict[str, Any]], profile: str) -> bool:
     return True
 
 
+def _past_sessions(row: Dict[str, Any]) -> List[str]:
+    past = row.get("pastSessionIds")
+
+    return [value for value in past if isinstance(value, str) and value] if isinstance(past, list) else []
+
+
+def _remember_session(row: Dict[str, Any]) -> None:
+    """Keep the conversation a project is about to leave, so what it made stays the project's.
+
+    Starting fresh points a project at a new session and the old one is no
+    longer named anywhere. Its artifacts are filed by session, so without
+    this they would drop out of the project the moment it moved on. Newest
+    last, and capped: a list nobody prunes should not grow for ever.
+    """
+    current = row.get("sessionId")
+
+    if not isinstance(current, str) or not current:
+        return
+
+    past = [value for value in _past_sessions(row) if value != current]
+    past.append(current)
+    row["pastSessionIds"] = past[-PAST_SESSIONS_KEPT:]
+
+
+def _sessions_of(row: Dict[str, Any]) -> List[str]:
+    """Every session a project has had, the current one first."""
+    current = row.get("sessionId")
+    ids = [current] if isinstance(current, str) and current else []
+
+    for value in reversed(_past_sessions(row)):
+        if value not in ids:
+            ids.append(value)
+
+    return ids
+
+
 def _public(row: Dict[str, Any]) -> Dict[str, Any]:
     session_id = row.get("sessionId")
 
@@ -238,6 +276,9 @@ def _public(row: Dict[str, Any]) -> Dict[str, Any]:
         "name": GENERAL_NAME if row.get("id") == GENERAL_ID else str(row.get("name") or ""),
         "profile": str(row.get("profile") or ""),
         "sessionId": session_id if isinstance(session_id, str) and session_id else None,
+        # Every conversation the project has had, current first. Its presence
+        # is also how the app knows `GET /artifacts?project=` is answered here.
+        "sessionIds": _sessions_of(row),
         "handoff": _handoff_of(row),
         "createdAt": int(row.get("createdAt") or 0),
         "updatedAt": int(row.get("updatedAt") or 0),
@@ -329,6 +370,7 @@ def update(
             changed = True
 
         if cleaned_session is not _UNSET and (row.get("sessionId") or None) != cleaned_session:
+            _remember_session(row)
             row["sessionId"] = cleaned_session
             changed = True
 
@@ -346,6 +388,18 @@ def update(
             _save(rows)
 
         return _public(row)
+
+
+def sessions_of(profile: str, project_id: str) -> List[str] | None:
+    """Every session a project has had, current first. `None` when there is no such project."""
+    with _LOCK:
+        for row in _of(_load(), profile):
+            if row.get("id") == project_id:
+                return _sessions_of(row)
+
+    # General exists for every profile whether or not anything has listed it
+    # yet; it simply has had no conversation.
+    return [] if project_id == GENERAL_ID else None
 
 
 def for_session(profile: str, session_ids: Any) -> Dict[str, Any] | None:

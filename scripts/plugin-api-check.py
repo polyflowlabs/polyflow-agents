@@ -912,6 +912,33 @@ def check_projects(module, client, base: str, home: Path) -> None:
     if cleared.status_code != 200 or cleared.json()["project"]["sessionId"] is not None:
         fail(f"clearing a project's session failed: {cleared.status_code} {cleared.text}")
 
+    # Starting fresh leaves the old conversation the project's: what it made
+    # is still what the project made.
+    if cleared.json()["project"].get("sessionIds") != [SESSION]:
+        fail(f"a project should remember the conversation it left, got {cleared.json()['project'].get('sessionIds')!r}")
+
+    moved = client.patch(f"{url}/{kitchen['id']}", json={"sessionId": "s-next"}).json()["project"]
+
+    if moved["sessionIds"] != ["s-next", SESSION]:
+        fail(f"a project's sessions should be the current one, then the earlier ones, got {moved['sessionIds']!r}")
+
+    artifacts_url = url.rsplit("/", 1)[0] + "/artifacts"
+    of_session = client.get(artifacts_url, params={"session": SESSION}).json()
+    of_project = client.get(artifacts_url, params={"project": kitchen["id"]})
+
+    if of_project.status_code != 200 or of_project.json()["total"] != of_session["total"]:
+        fail(f"a project's artifacts should be those of its conversations: {of_project.status_code} {of_project.text[:200]}")
+    if sorted(row["id"] for row in of_project.json()["artifacts"]) != sorted(row["id"] for row in of_session["artifacts"]):
+        fail("a project listed different artifacts from the conversation that made them")
+    if client.get(artifacts_url, params={"project": twin["id"]}).json() != {"artifacts": [], "total": 0}:
+        fail("a project that has had no conversation should list no artifacts")
+    if client.get(artifacts_url, params={"project": "p-nosuch00"}).status_code != 404:
+        fail("the artifacts of a project that does not exist should be a 404")
+    if client.get(artifacts_url, params={"project": kitchen["id"], "profile": "greg"}).status_code != 404:
+        fail("one profile's project should not be found under another")
+
+    client.patch(f"{url}/{kitchen['id']}", json={"sessionId": None})
+
     # General takes a session like any other, and nothing else about it moves.
     general = client.patch(f"{url}/general", json={"sessionId": SESSION})
 
