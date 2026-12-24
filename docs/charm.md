@@ -235,6 +235,7 @@ caption and speech behavior. Update the bridge before updating a device.
 | `ptt.cancel` | Released too early, or swiped away |
 | `card.action {card_id, action}` | Tap on a card button (`approve`, `deny`, `more`, `done`, `snooze`) |
 | `card.seen {card_ids}` | Cards actually shown on a raised, lit screen. This feeds the gate |
+| `voice.set {voice}` | The wearer chose a voice from the ones `welcome` offered; `""` is the host's own. The bridge keeps it with the device, answers `voice`, and says a sample line in it |
 | `snap.start {card_id?}` then binary JPEG, then `snap.end` | A camera still. The bridge queues it as an image attachment on the next turn, so "what is this?" plus a photo is one turn |
 
 **Bridge → device**
@@ -244,7 +245,23 @@ caption and speech behavior. Update the bridge before updating a device.
 | `turn {state: listening\|thinking\|speaking\|done\|error, text?, full_text?, widget?}` | Drives the avatar and caption; `full_text` contains the expanded reply. `widget` is drawn in place of the caption: `{kind: weather, temp, condition, high?, low?, place?}` with `condition` one of clear, cloudy, rain, snow, storm, fog, or `{kind: stat, value, label?}`. A device that does not know a widget ignores it |
 | `say {mime, bytes}` (binary, chunked) | TTS of the reply. MP3, which `esp_audio_codec` decodes |
 | `card {id, urgency, title, body, actions[], expires_at, source}` | A proactive item or an approval (§5) |
+| `welcome {v, device_id, server_time, accent, voices[], voice}` | The answer to `hello`. `voices` is what the wearer may choose between, each `{id, name}`, empty when the host has no speech service of its own; `voice` is this device's choice, `""` for the host's own |
+| `voice {voice}` | The choice as it now stands, after a `voice.set`: the new one, or the old one if that voice is not on offer |
 | `card.revoke {id}` | Resolved elsewhere (for example on the phone) or expired. Mirrors the data-only `resolved` push the app already gets |
+
+### 4.2 Voices
+
+Hermes speaks in one voice per profile, set under `tts:` in that profile's
+config, and `/api/audio/speak` takes no voice. So a device that has chosen a
+voice is spoken to by the host's own speech service directly
+(`charm/voices.py`): Kokoro behind a small local server, `POST
+/speak?voice=<id>` with the text as the body and MP3 back, at
+`http://127.0.0.1:8880` unless `config.json` says otherwise (`"voices":
+{"url": …}`). The bridge offers a short curated list of what that service
+has. The choice is per device, kept beside its token in `config.json`. A
+device that has not chosen, a host without the service, and any failure of it
+all fall back to Hermes's voice. The additions are optional fields and
+frames, so the protocol version is unchanged: an older device ignores them.
 
 ### 4.1 A voice turn, end to end
 
