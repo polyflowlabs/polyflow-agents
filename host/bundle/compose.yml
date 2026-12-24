@@ -5,11 +5,15 @@
 #
 # Two networks carry the privacy rule, so it does not rest on configuration:
 #
-#   private   has no route out of this machine. The models, the store and the
-#             agent are on it and on nothing else: what they hold cannot be
-#             sent anywhere.
-#   egress    reaches the internet. Only the sync (to read Google) and the
-#             one-off model download are on it.
+#   private   has no route out of this machine. The models and the store are
+#             on it and on nothing else: what they hold cannot be sent anywhere.
+#   egress    reaches the internet. The sync (to read Google), the one-off
+#             model download and the sandbox are on it.
+#
+# Hermes is on both: its private agent reads the store, its cloud agent talks
+# to a model outside. What keeps the two apart is that the cloud agent's shell
+# and file tools run in the sandbox, which is not on the private network and
+# holds no key.
 #
 # The Google token lives in the `sync-state` volume, which the sync container
 # alone mounts.
@@ -95,8 +99,7 @@ services:
     networks: [private, egress]
     restart: unless-stopped
 
-  # Hermes, answering from the local model and the store. It has no shell, no
-  # file tools and no route out: the phone and the watch reach it through the
+  # Hermes, with both agents. The phone and the watch reach it through the
   # door, behind the login.
   agent:
     image: polyflow-host-agent
@@ -107,12 +110,18 @@ services:
         HERMES_IMAGE: ${POLYFLOW_HERMES_IMAGE:-nousresearch/hermes-agent:stable}
     depends_on:
       store: { condition: service_healthy }
+      sandbox: { condition: service_started }
+    environment:
+      # Nothing is downloaded into Hermes after the image is built.
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
     volumes:
       - agent-data:/opt/data
       - login:/login:ro
+      - cloud:/cloud:ro
+      - sandbox-auth:/sandbox-auth
       - models:/models:ro
       - keys:/keys:ro
-    networks: [private]
+    networks: [private, egress]
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9119/api/status', timeout=4)"]
@@ -132,6 +141,28 @@ services:
       - login:/login
     network_mode: none
     restart: "no"
+
+  # Keeps or forgets the cloud provider's key, and is the only thing that can
+  # write it. Run by `polyflow-host connect-cloud`; no network at all.
+  cloud:
+    image: polyflow-host-agent
+    pull_policy: never
+    profiles: [setup]
+    command: ["cloud-off"]
+    volumes:
+      - cloud:/cloud
+    network_mode: none
+    restart: "no"
+
+  # Where the cloud agent's shell and file tools run. Not on the private
+  # network, and nothing secret is mounted in it.
+  sandbox:
+    build: ./sandbox
+    volumes:
+      - sandbox:/sandbox
+      - sandbox-auth:/auth:ro
+    networks: [egress]
+    restart: unless-stopped
 
   # The one way in. The agent is open to the phone and the watch, behind its
   # login; the store and the model are for this machine only. It forwards
@@ -161,3 +192,6 @@ volumes:
   sync-state:
   agent-data:
   login:
+  cloud:
+  sandbox:
+  sandbox-auth:

@@ -68,8 +68,8 @@ class Wiring(unittest.TestCase):
         self.assertTrue(self.conf["networks"]["private"].get("internal"))
         self.assertFalse(self.conf["networks"]["egress"].get("internal"))
 
-    def test_the_models_the_store_and_the_agent_are_on_it_alone(self) -> None:
-        for name in ("model", "embed", "store", "agent"):
+    def test_the_models_and_the_store_are_on_it_alone(self) -> None:
+        for name in ("model", "embed", "store"):
             self.assertEqual(self.networks(name), ["private"], name)
             self.assertFalse(self.services[name].get("ports"), f"{name} publishes no port of its own")
 
@@ -85,6 +85,21 @@ class Wiring(unittest.TestCase):
                     self.assertTrue(volume.get("read_only"), f"{name} mounts the keys read-only")
                 if volume.get("source") == "store-data":
                     self.assertEqual(name, "store")
+
+    def test_the_sandbox_is_off_the_private_network_and_holds_no_secret(self) -> None:
+        self.assertEqual(self.networks("sandbox"), ["egress"])
+        mounts = {v.get("source"): bool(v.get("read_only")) for v in self.services["sandbox"].get("volumes") or []}
+        self.assertEqual(mounts, {"sandbox": False, "sandbox-auth": True})
+        self.assertFalse(self.services["sandbox"].get("ports"))
+
+    def test_only_the_cloud_step_can_write_the_provider_key(self) -> None:
+        holders = {name: bool(v.get("read_only")) for name, service in self.services.items()
+                   for v in service.get("volumes") or [] if v.get("source") == "cloud"}
+        self.assertEqual(holders, {"agent": True, "cloud": False})
+        self.assertEqual(self.services["cloud"].get("network_mode"), "none")
+
+    def test_hermes_downloads_nothing_into_itself(self) -> None:
+        self.assertEqual(self.services["agent"]["environment"].get("HERMES_DISABLE_LAZY_INSTALLS"), "1")
 
     def test_only_the_login_step_can_write_the_login_and_it_has_no_network(self) -> None:
         for name, service in self.services.items():
@@ -114,6 +129,33 @@ class Agent(unittest.TestCase):
         self.assertEqual(re.findall(r"^    - (\w+)$", tools, re.M), ["memory", "clarify"])
         # The store's key goes in the environment file, never in this one.
         self.assertEqual(re.findall(r"api_key: (\S+)", text), ["none"])
+
+    def test_the_private_agent_has_no_shell_and_would_use_the_sandbox(self) -> None:
+        text = start.config_yaml("qwen3-4b")
+        self.assertIn("  backend: ssh\n  ssh_host: sandbox\n", text)
+        self.assertIn("allow_lazy_installs: false", text)
+
+    def cloud(self, url: str = "") -> str:
+        return start.cloud_yaml("some/model", url, Path("/opt/data/sandbox/id_ed25519"))
+
+    def test_the_cloud_agent_runs_its_tools_in_the_sandbox(self) -> None:
+        text = self.cloud()
+        self.assertIn("  backend: ssh\n  ssh_host: sandbox\n", text)
+        tools = re.findall(r"^    - (\w+)$", text[text.index("platform_toolsets:"):], re.M)
+        self.assertEqual(tools, start.CLOUD_TOOLSETS)
+        # These run inside Hermes's own container, beside the store's key.
+        for local in ("browser", "computer_use", "vision", "delegation", "cronjob"):
+            self.assertNotIn(local, tools)
+
+    def test_the_cloud_agent_knows_nothing_of_the_store(self) -> None:
+        for text in (self.cloud(), self.cloud("https://llm.example.com/v1")):
+            self.assertNotIn("store", text.replace("the store", ""))
+            self.assertNotIn("openviking", text)
+            self.assertNotIn("memory:", text)
+
+    def test_a_provider_key_is_named_never_written_in_the_configuration(self) -> None:
+        self.assertNotIn("api_key", self.cloud())
+        self.assertIn("  api_key: ${POLYFLOW_CLOUD_KEY}\n", self.cloud("https://llm.example.com/v1"))
 
     def test_it_will_not_start_without_a_login(self) -> None:
         self.assertFalse(start.LOGIN.exists())

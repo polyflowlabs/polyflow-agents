@@ -1,15 +1,16 @@
 # The host, as a bundle
 
 The private half of the host, started by one command: a local model, an
-embedding model, the knowledge store, the mail and calendar sync, and a Hermes
-agent that answers from them. Linux first; it also runs under Docker Desktop on a Mac, on the processor alone.
+embedding model, the knowledge store, the mail and calendar sync, and Hermes
+with two agents: a private one that answers from them, and a cloud one for
+everything else. Linux first; it also runs under Docker Desktop on a Mac, on the processor alone.
 
 ```bash
 ./polyflow-host up
 ```
 
 The first start downloads the models (1 to 10 GB, by the size chosen) and
-Hermes (1.4 GB), and builds four images. After that it starts in under a
+Hermes (1.4 GB), and builds five images. After that it starts in under a
 minute, and comes back by itself after a restart of the machine.
 
 It ends by showing a username and a password, **once**. Add a server in the
@@ -24,19 +25,24 @@ phone app with this machine's address, port 9119, and those two.
 | `embed` | The embedding model, on the processor | No |
 | `store` | OpenViking, the knowledge store | No |
 | `sync` | Reads Gmail and Google Calendar, read-only, every 15 minutes ([`../knowledge_sync`](../knowledge_sync)) | Yes, to Google |
-| `agent` | Hermes, with the model above, the store as its memory, and the phone and watch plugin | No |
+| `agent` | Hermes, with both agents and the phone and watch plugin | Yes: the cloud agent's model, and push notifications |
+| `sandbox` | Where the cloud agent's shell, file and code tools run | Yes; it cannot reach the models or the store |
 | `door` | Forwards port 9119 to the agent; and, for this machine only, `127.0.0.1:1933` (store) and `127.0.0.1:8883` (model) | Holds nothing |
 
 ## The privacy rule is the wiring
 
-- The models, the store and the agent are on a network with **no route out of
-  the machine**. Text that reaches them cannot be sent anywhere by them.
-- The agent has **no shell, no file tools and no browser**: it reads and writes
-  its memory, and asks. Its configuration is written again at every start.
+- The models and the store are on a network with **no route out of the
+  machine**. Text that reaches them cannot be sent anywhere by them.
+- The private agent has **no shell, no file tools and no browser**: it reads
+  and writes its memory, and asks.
+- The cloud agent's shell, file and code tools **run in the sandbox**, a
+  separate container that is not on the private network and holds no key. It
+  has no memory provider and no key to the store. See "Two agents" for what
+  this does and does not promise.
 - The Google token is in a volume that **only the sync container mounts**. No
   agent, and no other container, can read it.
 - The store **asks for a key from its first minute**. The key is made on the
-  first start and handed only to the sync and the agent.
+  first start and handed only to the sync and the private agent.
 - The agent **asks for a login**. The password is made on the first start and
   shown once; only its hash is kept, in a volume the agent can read and cannot
   write.
@@ -75,11 +81,45 @@ step is the one still to be removed for people who are not developers.)
 slow, because the local model reads every thread: allow hours for a few
 thousand.
 
-## The agent
+## Two agents, one Hermes
 
 Hermes runs in the bundle as published, with two plugins added when the image
 is built: OpenViking's memory provider, and this repository's
 [`polyflow_agents_push`](../polyflow_agents_push) for the phone and the watch.
+The app shows one server with two agents.
+
+| | `default`, the private agent | `cloud` |
+|---|---|---|
+| Model | The local one | The provider you connect |
+| Memory | The store: your mail and calendar | Its own notes; no key to the store |
+| Tools | Memory and questions | Shell, files, code, web, skills |
+| Where its tools run | Nowhere: it has none that run | The sandbox |
+
+```bash
+./polyflow-host connect-cloud --model <name>            # OpenRouter
+./polyflow-host connect-cloud --model <name> --url https://…/v1   # any OpenAI-compatible address
+```
+
+It asks for the key without showing it, and the key goes straight into a
+volume that one no-network step can write and Hermes can only read. The cloud
+agent appears after that; until then there is only the private one.
+`disconnect-cloud` forgets the key and keeps the conversations.
+
+**What keeps the cloud agent from your mail.** Both agents are one Hermes
+process in one container, which holds the store's key. So the rule is about
+what the cloud agent can do there, not about a wall between two machines:
+
+- What it runs, it runs in the sandbox: a different container, with no key in
+  it and no route to the store or the models.
+- Its web tool refuses private addresses and local files.
+- The tools that Hermes would run in its own container are **not given to
+  it**: the browser, computer use, image reading, and for now delegation and
+  scheduled jobs. Add one to `CLOUD_TOOLSETS` in
+  [`agent/start.py`](agent/start.py) only after showing it cannot read a file
+  there.
+- Hermes downloads nothing into itself after the image is built.
+
+Both agents' configuration is written again at every start.
 
 - **Reaching it.** Port 9119 is open to the network this machine is on, so the
   phone can find it; the login is all that guards it, and the connection is
@@ -88,10 +128,6 @@ is built: OpenViking's memory provider, and this repository's
   `POLYFLOW_AGENT_PORT` moves the port.
 - **The password.** `./polyflow-host new-password` replaces it and signs
   every device out.
-- **What it cannot do yet.** With no route out it cannot send push
-  notifications, so the phone hears from it only while the app is open. It is
-  one agent on the local model; an agent on a cloud model, for work that is
-  not private, is not in the bundle yet.
 - **Another Hermes.** `POLYFLOW_HERMES_IMAGE` names the image to build on. A
   Hermes that already runs on this machine can use the bundle's model and
   store instead: `./polyflow-host hermes-profile` writes it a profile called

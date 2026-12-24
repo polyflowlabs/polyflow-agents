@@ -1,12 +1,23 @@
-"""Start Hermes as the bundle's private agent.
+"""Start Hermes with the bundle's agents.
 
 Runs first in the container, as root, and then hands over to Hermes's own
 entrypoint. Before that it puts in place what `hermes setup` would have asked
 a person for: which model, which memory, which plugins, and the login.
 
+There are two agents in the one Hermes:
+
+    private  the default profile. The local model, the store as its memory,
+             and no tool that runs or sends anything.
+    cloud    a profile that exists once a provider is connected. A cloud
+             model with every tool; its shell and files are in the sandbox
+             container, which cannot reach the store.
+
     start.py             write the configuration, then run `hermes serve`
     start.py login-init  make the login if there is none; print the password once
     start.py login-new   replace the login; print the new password once
+    start.py cloud-set <model> [url]
+                         keep a cloud provider's key, read from standard input
+    start.py cloud-off   forget it
 
 The password is never stored: `/login/auth.env` holds its scrypt hash and the
 secret that signs sessions.
@@ -17,6 +28,7 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +36,8 @@ HOME = Path(os.environ.get("HERMES_HOME", "/opt/data"))
 LOGIN = Path(os.environ.get("POLYFLOW_LOGIN_FILE", "/login/auth.env"))
 MODELS = Path(os.environ.get("POLYFLOW_MODELS_DIR", "/models"))
 STORE_KEY = Path(os.environ.get("POLYFLOW_STORE_KEY_FILE", "/keys/user.key"))
+CLOUD = Path(os.environ.get("POLYFLOW_CLOUD_FILE", "/cloud/provider.env"))
+SANDBOX_AUTH = Path(os.environ.get("POLYFLOW_SANDBOX_AUTH_DIR", "/sandbox-auth"))
 PLUGINS = Path("/opt/polyflow/plugins")
 HERMES = "/opt/hermes/docker/entrypoint-dispatch.sh"
 
@@ -37,6 +51,21 @@ TOOLSETS = ["memory", "clarify"]
 # which takes its tools from the "cli" row.
 PLATFORMS = ["cli"]
 OURS = ("OPENVIKING_ENDPOINT", "OPENVIKING_API_KEY", "OPENVIKING_AGENT")
+CLOUD_KEY = "POLYFLOW_CLOUD_KEY"
+# What the cloud agent may do. Each of these either runs in the sandbox (the
+# shell, files, code) or cannot open a file in this container. Left out on
+# purpose: the browser and computer use, which Hermes runs here, beside the
+# store's key; and delegation and cron, until they are shown to keep this list.
+CLOUD_TOOLSETS = ["terminal", "file", "code_execution", "web", "skills", "todo", "memory", "session_search", "clarify"]
+# Shell and file tools run here, not in this container.
+SANDBOX = """terminal:
+  backend: ssh
+  ssh_host: sandbox
+  ssh_user: work
+  ssh_port: 22
+  ssh_key: {key}
+  cwd: /sandbox/home
+"""
 
 
 def hermes_ids() -> tuple[int, int]:
@@ -82,6 +111,37 @@ def read_env(path: Path) -> dict[str, str]:
     return values
 
 
+def set_env(path: Path, ours: dict[str, str], names: tuple[str, ...]) -> None:
+    """Put our lines in an environment file, keeping the ones Hermes added."""
+    kept = []
+    if path.exists():
+        kept = [line for line in path.read_text().splitlines() if line.partition("=")[0].strip() not in names]
+    write_private(path, "\n".join([*kept, *(f"{name}={value}" for name, value in ours.items())]) + "\n")
+
+
+def cloud_yaml(model: str, url: str, key_file: Path) -> str:
+    """The cloud agent: a model somewhere else, and the sandbox for its hands."""
+    if url:
+        provider = f"  provider: custom\n  base_url: {url}\n  api_key: ${{{CLOUD_KEY}}}\n"
+    else:
+        provider = "  provider: openrouter\n"
+    return f"""# Written by the bundle at every start: changes made here do not last.
+# This agent uses a model outside this machine. It has no memory provider and
+# no key to the store, and what it runs, it runs in the sandbox container.
+model:
+{provider}  default: {model}
+{SANDBOX.format(key=key_file)}plugins:
+  enabled:
+    - polyflow_agents_push
+  disabled: []
+# Hermes adds nothing to itself: what runs here is what the image was built with.
+security:
+  allow_lazy_installs: false
+platform_toolsets:
+  cli:
+{"".join(f"    - {tool}" + chr(10) for tool in CLOUD_TOOLSETS)}"""
+
+
 def config_yaml(model: str) -> str:
     toolsets = "".join(
         f"  {platform}:\n" + "".join(f"    - {tool}\n" for tool in TOOLSETS) for platform in PLATFORMS
@@ -107,10 +167,14 @@ memory:
     agent: hermes
 display:
   show_reasoning: false
-plugins:
+# It has no shell. Were one ever switched on, it would be the sandbox's.
+{SANDBOX.format(key=HOME / "sandbox" / "id_ed25519")}plugins:
   enabled:
     - polyflow_agents_push
   disabled: []
+# Hermes adds nothing to itself: what runs here is what the image was built with.
+security:
+  allow_lazy_installs: false
 platform_toolsets:
 {toolsets}"""
 
@@ -147,17 +211,55 @@ def prepare() -> None:
 
     model = (MODELS / "chat.name").read_text().strip()
     write_private(HOME / "config.yaml", config_yaml(model))
+    set_env(HOME / ".env", {
+        "OPENVIKING_ENDPOINT": STORE_URL,
+        "OPENVIKING_API_KEY": STORE_KEY.read_text().strip(),
+        "OPENVIKING_AGENT": "hermes",
+    }, OURS)
 
-    env_file = HOME / ".env"
-    kept = []
-    if env_file.exists():
-        kept = [line for line in env_file.read_text().splitlines() if line.partition("=")[0].strip() not in OURS]
-    ours = [
-        f"OPENVIKING_ENDPOINT={STORE_URL}",
-        f"OPENVIKING_API_KEY={STORE_KEY.read_text().strip()}",
-        "OPENVIKING_AGENT=hermes",
-    ]
-    write_private(env_file, "\n".join([*kept, *ours]) + "\n")
+    prepare_cloud(uid, gid)
+
+
+def prepare_cloud(uid: int, gid: int) -> None:
+    # The key the sandbox lets in. Its public half goes where the sandbox reads it.
+    key_file = HOME / "sandbox" / "id_ed25519"
+    if not key_file.exists():
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "polyflow-agent", "-f", str(key_file)], check=True)
+    for path in (key_file.parent, key_file, key_file.with_suffix(".pub")):
+        os.chown(path, uid, gid)
+    os.chmod(key_file.parent, 0o700)
+    if SANDBOX_AUTH.is_dir():
+        authorized = SANDBOX_AUTH / "authorized_keys"
+        authorized.write_text(key_file.with_suffix(".pub").read_text())
+        os.chmod(authorized, 0o644)
+
+    profile = HOME / "profiles" / "cloud"
+    if not CLOUD.exists():
+        # Disconnected: the conversations stay, the key and the model go.
+        for name in ("config.yaml", ".env"):
+            (profile / name).unlink(missing_ok=True)
+        return
+    cloud = read_env(CLOUD)
+    for path in (HOME / "profiles", profile):
+        path.mkdir(exist_ok=True)
+        os.chown(path, uid, gid)
+    write_private(profile / "config.yaml", cloud_yaml(cloud["MODEL"], cloud.get("URL", ""), key_file))
+    name = CLOUD_KEY if cloud.get("URL") else "OPENROUTER_API_KEY"
+    set_env(profile / ".env", {name: cloud["KEY"]}, (CLOUD_KEY, "OPENROUTER_API_KEY"))
+
+
+def cloud_set(argv: list[str]) -> None:
+    if not argv:
+        sys.exit("which model?")
+    model, url = argv[0], (argv[1] if len(argv) > 1 else "")
+    key = sys.stdin.readline().strip()
+    if not key:
+        sys.exit("no key given")
+    for value in (model, url, key):
+        if any(ch.isspace() or ch in "\"'#$`\\" for ch in value):
+            sys.exit("the model, the address and the key cannot hold spaces or quotes")
+    write_private(CLOUD, f"MODEL={model}\nURL={url}\nKEY={key}\n")
 
 
 def main(argv: list[str]) -> None:
@@ -168,6 +270,10 @@ def main(argv: list[str]) -> None:
         print(make_login())
     elif command == "login-new":
         print(make_login())
+    elif command == "cloud-set":
+        cloud_set(argv[1:])
+    elif command == "cloud-off":
+        CLOUD.unlink(missing_ok=True)
     elif command == "serve":
         prepare()
         os.environ.update(read_env(LOGIN))

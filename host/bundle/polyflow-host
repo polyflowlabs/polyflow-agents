@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The private half of the host, as one command. See README.md.
+# The host, as one command. See README.md.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +19,11 @@ polyflow-host <command>
                     start everything; the first time, this downloads the models
                     and shows the password for the phone and the watch, once
   new-password      replace that password and show the new one, once
+  connect-cloud --model <name> [--url <address>]
+                    add the cloud agent. Asks for the provider's key without
+                    showing it. OpenRouter unless --url names another
+                    OpenAI-compatible address.
+  disconnect-cloud  forget that key
   status            what is running, which model, and what has been synced
   connect-google <client.json>
                     sign in to Google, read-only, once (README.md)
@@ -75,6 +80,35 @@ status)
     echo
     dc exec -T store sh -c 'echo "model:  $(cat /models/chat.name) ($(cat /models/chat.preset), $(cat /models/chat.ctx) tokens)"' 2>/dev/null || echo "model:  not chosen yet"
     dc run --rm -T --no-deps sync status 2>/dev/null | sed -n 's/^signed in:/google:/p; s/^last run:/synced:/p; s/^stored:/stored:/p' || true
+    ;;
+connect-cloud)
+    need_docker
+    model=""; url=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --model) model="${2:?which model?}"; shift 2 ;;
+            --url) url="${2:?which address?}"; shift 2 ;;
+            *) echo "unknown option: $1" >&2; exit 2 ;;
+        esac
+    done
+    [ -n "$model" ] || { echo "name the model, for example: connect-cloud --model anthropic/claude-sonnet-4.5" >&2; exit 2; }
+    if [ -t 0 ]; then
+        # Typed here, unseen, and passed straight to the one container that keeps it.
+        read -r -s -p "Key for ${url:-OpenRouter}: " key; echo
+    else
+        read -r key
+    fi
+    [ -n "$key" ] || { echo "no key given" >&2; exit 1; }
+    printf '%s\n' "$key" | dc run --rm -T cloud cloud-set "$model" ${url:+"$url"}
+    unset key
+    dc restart agent >/dev/null
+    echo "The cloud agent is on, with $model. It appears in the app as \"cloud\"."
+    ;;
+disconnect-cloud)
+    need_docker
+    dc run --rm -T cloud cloud-off
+    dc restart agent >/dev/null
+    echo "The cloud key is forgotten. The agent's conversations are kept."
     ;;
 connect-google)
     need_docker
