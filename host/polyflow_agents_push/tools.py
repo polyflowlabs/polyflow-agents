@@ -1,12 +1,13 @@
 """The agent's own tools for making things the phone can open (`docs/artifacts.md` §8).
 
-Five tools in one toolset, `apps`:
+Six tools in one toolset, `apps`:
 
-    app_create     make an app from its files
-    app_update     change one: a new version
-    app_read       list an app's files, or read one, so it can be edited later
-    app_list       what apps this agent has made
-    artifact_save  keep one file as an ordinary artifact
+    app_create        make an app from its files
+    app_update        change one: a new version
+    app_read          list an app's files, or read one, so it can be edited later
+    app_list          what apps this agent has made
+    app_ui_reference  how to use the UI files the phone puts beside every app
+    artifact_save     keep one file as an ordinary artifact
 
 **They carry content, not paths.** The capture hook in `adapter.py` reads the
 file a `write_file` call names off this machine's disk — which is right when
@@ -34,7 +35,7 @@ import json
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
-from . import apps, artifacts, devices, push
+from . import apps, artifacts, devices, push, ui_reference
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,28 @@ _BRIDGE_NOTES = (
     "use large touch targets, and follow the theme."
 )
 
+_UI = ui_reference.REFERENCE
+
+# What the model is always told about the UI runtime (`docs/artifacts.md`
+# §8.7). Short on purpose: it is in the context of every turn, and the
+# smallest model that reads it has little to spare. The whole of it — every
+# component, its props, an example each — is behind `app_ui_reference`. The
+# example is the one the reference holds, so it is the one the tests render.
+_UI_NOTES = (
+    "BUILD THE INTERFACE WITH THE POLYFLOW UI FILES unless asked for something else. The phone puts "
+    "`polyflow-ui.css` and `polyflow-ui.js` beside every app: link them, and never put files with those names in "
+    "`files`. They give the page React, a set of components and the `html` tagged template, so there is no JSX and "
+    "no build step, and the page follows the phone's light or dark theme by itself. A complete app is two files. "
+    "index.html:\n" + _UI["guide"]["example"]["index.html"] + "\napp.js:\n" + _UI["guide"]["example"]["app.js"] + "\n"
+    "In `html`, a component is `<${Name} …>…<//>` and a value is `name=${value}`. Buttons take `onPress` (not "
+    "onClick) and `isDisabled`; `variant` is 'primary', 'secondary', 'success', 'error', 'warning', 'gray' or "
+    "'transparent'. `PolyflowApp.useStored(key, initial)` is React state kept with polyflow.storage. "
+    "Components: " + ", ".join(_UI["components"]) + ". "
+    "Layout classes: " + ", ".join(_UI["guide"]["layout"]) + ". "
+    "Call app_ui_reference with a component's name for its props and an example before you use one for the first "
+    "time. Plain HTML, CSS and JavaScript without these files still work."
+)
+
 _FILES_NOTE = (
     "Object of file path → file content, for example {\"index.html\": \"<!doctype html>…\", "
     "\"app.js\": \"…\", \"css/style.css\": \"…\"}. Paths are relative, with forward slashes. "
@@ -92,7 +115,7 @@ APP_CREATE_SCHEMA = _schema(
     "app_create",
     "Build a small app (HTML, CSS and JavaScript files) that the person opens on their phone from Artifacts. "
     "Use it when they ask for an app, a tool, a tracker, a game, a calculator, a dashboard or anything "
-    "interactive. Returns the app's id; keep it to change the app later with app_update. " + _BRIDGE_NOTES,
+    "interactive. Returns the app's id; keep it to change the app later with app_update. " + _BRIDGE_NOTES + " " + _UI_NOTES,
     {
         "name": {"type": "string", "description": "Short name shown on the phone, like \"Habit tracker\"."},
         "description": {"type": "string", "description": "One sentence on what the app does."},
@@ -143,6 +166,15 @@ APP_LIST_SCHEMA = _schema(
     "app_list",
     "List the apps you have made for this person, newest first, with their ids.",
     {},
+)
+
+APP_UI_REFERENCE_SCHEMA = _schema(
+    "app_ui_reference",
+    "How to use the Polyflow UI files that are beside every app (polyflow-ui.js, polyflow-ui.css). Without "
+    "`component`: how to set a page up, the helpers, the layout classes, the icons, and every component with one "
+    "line on what it is. With `component`: that component's props and a complete example to copy. Call it before "
+    "you use a component for the first time.",
+    {"component": {"type": "string", "description": "A component's name, like Button, Select or Modal. Leave out for the overview."}},
 )
 
 ARTIFACT_SAVE_SCHEMA = _schema(
@@ -300,6 +332,55 @@ def _app_list(_args: Dict[str, Any], **_kwargs: Any) -> Dict[str, Any]:
     return {"apps": apps.list_apps(_profile())}
 
 
+def _component_named(name: str) -> Optional[str]:
+    """The documented component a name means, whatever its case, or None."""
+    wanted = name.strip().strip("<>/ ").lower()
+
+    for known in _UI["components"]:
+        if known.lower() == wanted:
+            return known
+
+    return None
+
+
+def _app_ui_reference(args: Dict[str, Any], **_kwargs: Any) -> Dict[str, Any]:
+    asked = args.get("component")
+
+    if not isinstance(asked, str) or not asked.strip():
+        return {
+            "version": _UI["version"],
+            "library": _UI["library"],
+            **_UI["guide"],
+            "components": {name: doc["summary"] for name, doc in _UI["components"].items()},
+            "icons": "PolyflowIcons." + ", ".join(_UI["icons"]),
+            "next": "Call app_ui_reference with a component's name for its props and an example.",
+        }
+
+    name = _component_named(asked)
+
+    if name is None:
+        # A part of a documented component, or one left out on purpose: say
+        # which, so the model is sent somewhere rather than left to guess.
+        for other, why in _UI["leftOut"].items():
+            if other.lower() == asked.strip().lower():
+                see = next((known for known in _UI["components"] if f"See {known}." in why), None)
+
+                if see is None:
+                    raise apps.AppError(f"{other} is not documented: {why}")
+
+                return {**_component(see), "note": f"{other}: {why}"}
+
+        raise apps.AppError(f"there is no component named {asked.strip()[:40]!r}. The components are: {', '.join(_UI['components'])}")
+
+    return _component(name)
+
+
+def _component(name: str) -> Dict[str, Any]:
+    doc = _UI["components"][name]
+
+    return {"component": name, "library": _UI["library"], **doc}
+
+
 def _artifact_save(args: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
     name = args.get("name")
     content = args.get("content")
@@ -345,6 +426,7 @@ TOOLS = (
     ("app_update", APP_UPDATE_SCHEMA, _guarded(_app_update), "📱"),
     ("app_read", APP_READ_SCHEMA, _guarded(_app_read), "📱"),
     ("app_list", APP_LIST_SCHEMA, _guarded(_app_list), "📱"),
+    ("app_ui_reference", APP_UI_REFERENCE_SCHEMA, _guarded(_app_ui_reference), "📱"),
     ("artifact_save", ARTIFACT_SAVE_SCHEMA, _guarded(_artifact_save), "📎"),
 )
 
@@ -356,7 +438,7 @@ def register_tools(ctx: Any) -> List[str]:
     requires_env=None, is_async=False, description="", emoji="",
     override=False, …)` — `hermes_cli/plugins.py`, and since the 2026 split
     `hermes_cli/plugins_context.py`. Each is registered on its own, so one
-    name another plugin already holds costs that tool and not the other four.
+    name another plugin already holds costs that tool and not the others.
     A Hermes from before plugins could bring tools has no such method, which
     is raised as `AttributeError` for `adapter.register` to pass over.
     The name `register_tools` is also the one Hermes looks for in a

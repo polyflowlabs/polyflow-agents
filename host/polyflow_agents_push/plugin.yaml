@@ -15,6 +15,7 @@ provides_tools:
   - app_update
   - app_read
   - app_list
+  - app_ui_reference
   - artifact_save
 optional_env:
   - name: POLYFLOW_AGENTS_PUSH_HOME_CHANNEL

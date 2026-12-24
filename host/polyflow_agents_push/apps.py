@@ -94,6 +94,14 @@ FILE_TYPES: Dict[str, str] = {
 }
 BINARY_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "gif", "webp", "woff2", "wasm"})
 
+# The phone puts its UI runtime beside every app under these two names
+# (`docs/artifacts.md` §8.7). They are the phone's files: an app that could
+# bring its own `polyflow-ui.js` would have a page that links the runtime
+# running something else. Lower case, and compared so; the first part of a
+# path is what is checked, since a folder of that name would sit where the
+# file goes. The phone refuses them again (`src/apps/ui.ts`).
+RESERVED_NAMES = frozenset({"polyflow-ui.js", "polyflow-ui.css"})
+
 _SEGMENT = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -197,6 +205,12 @@ def clean_path(value: Any) -> str:
             raise AppError(f"{value!r}: a file path cannot hold empty, . or .. parts")
         if not _SEGMENT.match(segment):
             raise AppError(f"{value!r}: use letters, digits, dot, dash and underscore in file names")
+
+    if segments[0].lower() in RESERVED_NAMES:
+        raise AppError(
+            f"{value!r}: that name is kept for the phone's own UI files, which are already beside every app. "
+            "Leave it out of `files` and link it from the page; call app_ui_reference to see how"
+        )
 
     if extension_of(value) not in FILE_TYPES:
         raise AppError(f"{value!r}: the file type is not allowed. Allowed: {', '.join(sorted(FILE_TYPES))}")

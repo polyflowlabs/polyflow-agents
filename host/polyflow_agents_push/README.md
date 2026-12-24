@@ -189,6 +189,7 @@ content (`tools.py`, toolset `apps`):
 | `app_create` | a small web app the phone runs: `{name, files, description?, entry?, domains?}` |
 | `app_update` | a new version: only the files named change, `null` removes one |
 | `app_read` / `app_list` | the agent looking at what it built |
+| `app_ui_reference` | how to build on the UI files the phone puts beside every app: `{}` for the overview, `{component}` for one component's props and an example |
 
 They are registered with `ctx.register_tool(name=, toolset=, schema=, handler=,
 description=)`; a Hermes without `register_tool` does not get them and
@@ -197,6 +198,17 @@ everything else here still works. A plugin toolset is on unless a profile's
 you run (`cli` for `hermes serve`) if the tools do not appear. The bundle names
 it for both of its profiles. The tools write into this store and read nothing
 else, and an app is found only under the profile that built it.
+
+**The UI files.** The phone writes `polyflow-ui.js` and `polyflow-ui.css`
+beside every app: React, the `@polyflowrobotics/ui-components` library and
+`htm`, so an app can be written with components and no build step
+(`docs/artifacts.md` §8.7). `app_create`'s description tells the model to build
+that way by default and shows a whole app; `app_ui_reference` answers the
+rest from `ui_reference.py`, which is written by `scripts/build-app-ui.mjs` in
+the app's repository — do not edit it here. Those two names are the phone's:
+a file or folder called either, at the top of an app, is refused. The files
+themselves are in the phone app, not in this plugin, so an app built on them
+needs a phone build that has them.
 
 An app is an artifact of kind `app` whose bytes are its manifest; its files are
 kept by hash beside the store, and it has a small JSON store of its own that

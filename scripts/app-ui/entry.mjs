@@ -11,6 +11,8 @@
  * like any script the agent wrote, and can do only what such a script can.
  */
 
+/* global __APP_UI_VERSION__, __APP_UI_VERSIONS__ -- written in by the build */
+
 import * as React from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -46,7 +48,7 @@ try {
   // The bridge may have been told how the phone looks before there was an
   // element to write it on. Called with nothing, it writes what it was told.
   if (typeof window.__polyflowLook === 'function') window.__polyflowLook()
-} catch (error) {}
+} catch {}
 
 let theme = applyTheme()
 const themeListeners = new Set()
