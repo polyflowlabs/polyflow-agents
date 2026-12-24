@@ -1,0 +1,71 @@
+/*
+ * What the runtime adds to the library's own stylesheet, so that a page is a
+ * phone screen and not a desktop document. Kept short: the look is the
+ * library's.
+ */
+
+/* The library asks for Inter and for a web font from the network. An app has
+   no network, so the phone's own interface font stands in. */
+html {
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The theme's colours reach `body` (they are set on everything under
+   `<html>`), and a body's background is the page's. The phone draws its own
+   bar above the page, so only the other three edges need keeping clear;
+   it says how much in `--polyflow-safe-*` (`src/apps/bridge.ts`). */
+body {
+  margin: 0;
+  min-height: 100vh;
+  box-sizing: border-box;
+  background: var(--backgroundColor);
+  color: var(--fontColor);
+  padding: var(--polyflow-safe-top, 0px) var(--polyflow-safe-right, env(safe-area-inset-right, 0px)) var(--polyflow-safe-bottom, env(safe-area-inset-bottom, 0px))
+    var(--polyflow-safe-left, env(safe-area-inset-left, 0px));
+}
+
+a {
+  color: var(--linkColor);
+}
+
+/* A few layout helpers. The library has components, not page layout. */
+.pf-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 20px 16px 32px;
+}
+
+.pf-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pf-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+
+.pf-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.pf-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.pf-muted {
+  color: var(--fontColorSecondary);
+}
