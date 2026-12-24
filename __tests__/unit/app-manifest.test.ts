@@ -11,7 +11,7 @@ import { buildAppCsp } from '@/apps/csp'
 import { requestableDomains } from '@/apps/domains'
 import { decodeUtf8 } from '@/apps/utf8'
 import { appFileExtension, appPages, isAppId, isAppPath, MAX_APP_BYTES, MAX_APP_FILE_BYTES, MAX_APP_FILES, parseAppManifest, type AgentBackend, type Artifact } from '@/domain'
-import { ARTIFACT_FILTERS, ARTIFACT_GLYPH, artifactRoute, artifactRowDetail, describeOrigin, isAppArtifact, kindLabel, matchesArtifactFilter } from '@/ui/artifacts'
+import { ARTIFACT_FILTERS, ARTIFACT_GLYPH, artifactFiltersFor, artifactRoute, artifactRowDetail, describeOrigin, isAppArtifact, kindLabel, matchesArtifactFilter } from '@/ui/artifacts'
 
 // The demo backend reads a sent picture off disk through `expo-file-system`,
 // whose native half is not here; nothing below sends one.
@@ -424,6 +424,16 @@ describe('an app among the artifacts', () => {
     expect(artifactRowDetail(app)).toBe('App · Built by the agent · v3')
     expect(artifactRowDetail(app)).not.toMatch(/\d+ B/)
     expect(describeOrigin({ origin: 'agent', tool: 'artifact_save' } as Artifact)).toBe('Saved by the agent')
+  })
+
+  it('goes to its detail screen on a backend that cannot run it', () => {
+    expect(artifactRoute(app, false)).toBe('/artifacts/abc123')
+  })
+
+  it('brings its filter with it: a list with no app looks the way it did before apps', () => {
+    expect(artifactFiltersFor([file]).map(option => option.key)).toEqual(['all', 'images', 'documents', 'sent'])
+    expect(artifactFiltersFor([]).map(option => option.key)).toEqual(['all', 'images', 'documents', 'sent'])
+    expect(artifactFiltersFor([file, app])).toEqual(ARTIFACT_FILTERS)
   })
 
   it('has a filter of its own', () => {

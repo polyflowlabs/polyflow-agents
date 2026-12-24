@@ -5,7 +5,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import type { Artifact } from '@/domain'
 import { useBackend } from '@/state/ConnectionProvider'
 import { useSelectedAgent } from '@/state/agents'
-import { useArtifactActions } from '@/state/artifacts'
+import { supportsApps, useArtifactActions } from '@/state/artifacts'
 import { opensInSheet, PreviewSheet } from './PreviewSheet'
 
 import { artifactRoute, isAppArtifact } from '../artifacts'
@@ -48,7 +48,7 @@ export const ArtifactCards = memo(function ArtifactCards({ artifacts }: { artifa
     if (!isAppArtifact(artifact) && opensInSheet(artifact)) setPreview(artifact)
     // Cast like the Artifacts screen: the generated route table lags a new screen.
     // An app goes to its runner; everything else to its detail screen.
-    else router.push(artifactRoute(artifact) as never)
+    else router.push(artifactRoute(artifact, supportsApps(backend)) as never)
   }
 
   const showInfo = (artifact: Artifact) => {

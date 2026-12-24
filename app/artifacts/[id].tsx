@@ -12,7 +12,7 @@ import { useBackend } from '@/state/ConnectionProvider'
 import { useAgentScopedRoute } from '@/state/agent-scope'
 import { useSelectedAgent, useSelectedServer } from '@/state/agents'
 import { useAppGrants } from '@/state/app-grants'
-import { useArtifact, useArtifactActions, useArtifactVersions } from '@/state/artifacts'
+import { supportsApps, useArtifact, useArtifactActions, useArtifactVersions } from '@/state/artifacts'
 import { withAgent } from '@/ui/components/AgentGate'
 import { ArtifactPreview } from '@/ui/components/ArtifactPreview'
 import { Card, Divider } from '@/ui/components/Card'
@@ -212,7 +212,7 @@ function ArtifactScreen() {
             {isApp ? null : <Preview artifact={shown} onOpen={mode ? () => setPreviewing(true) : undefined} />}
 
             <Card>
-              {isApp && !kept ? (
+              {isApp && !kept && supportsApps(backend) ? (
                 <>
                   <ActionRow icon="play" label="Open the app" onPress={() => router.push(artifactRoute(artifact) as never)} />
                   <Divider />

@@ -160,8 +160,20 @@ export function isAppArtifact(artifact: Pick<Artifact, 'kind'>): boolean {
  * Where tapping an artifact goes when it does not open in the preview
  * sheet: an app to its runner, everything else to its detail screen.
  */
-export function artifactRoute(artifact: Pick<Artifact, 'id' | 'kind'>): string {
-  return isAppArtifact(artifact) ? `/apps/${encodeURIComponent(artifact.id)}` : `/artifacts/${encodeURIComponent(artifact.id)}`
+export function artifactRoute(artifact: Pick<Artifact, 'id' | 'kind'>, runsApps = true): string {
+  return runsApps && isAppArtifact(artifact) ? `/apps/${encodeURIComponent(artifact.id)}` : `/artifacts/${encodeURIComponent(artifact.id)}`
+}
+
+/**
+ * The filters worth offering for a list.
+ *
+ * "Apps" only once there is an app to find. A host whose plugin predates
+ * apps never lists one, and its screen should look the way it did; a chip
+ * that can only ever show an empty list is a feature announced to someone
+ * who does not have it.
+ */
+export function artifactFiltersFor(artifacts: readonly Pick<Artifact, 'kind'>[]): { key: ArtifactFilter; label: string }[] {
+  return artifacts.some(isAppArtifact) ? ARTIFACT_FILTERS : ARTIFACT_FILTERS.filter(option => option.key !== 'apps')
 }
 
 /**

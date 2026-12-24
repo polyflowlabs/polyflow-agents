@@ -7,7 +7,7 @@ import type { Artifact } from '@/domain'
 import { useBackend, useConnectionFault, useConnectionState } from '@/state/ConnectionProvider'
 import { useAgentScopedRoute } from '@/state/agent-scope'
 import { useSelectedAgent } from '@/state/agents'
-import { artifactsNotInstalled, useArtifactActions, useArtifacts } from '@/state/artifacts'
+import { artifactsNotInstalled, supportsApps, useArtifactActions, useArtifacts } from '@/state/artifacts'
 import { useSessions } from '@/state/queries'
 import { useSidebar } from '@/state/sidebar'
 import { withAgent } from '@/ui/components/AgentGate'
@@ -18,7 +18,7 @@ import { Icon } from '@/ui/components/Icon'
 import { ScreenHeader, useHeaderInset } from '@/ui/components/ScreenHeader'
 import { Text } from '@/ui/components/Text'
 import {
-  ARTIFACT_FILTERS,
+  artifactFiltersFor,
   type ArtifactFilter,
   artifactRoute,
   artifactRowDetail,
@@ -85,7 +85,7 @@ function ArtifactsScreen() {
   // An app opens in its runner (§8), which is a screen of its own.
   const open = (artifact: Artifact) => {
     if (!isAppArtifact(artifact) && opensInSheet(artifact)) setPreview(artifact)
-    else router.push(artifactRoute(artifact) as never)
+    else router.push(artifactRoute(artifact, supportsApps(backend)) as never)
   }
 
   // From the sheet's info button: the sheet leaves and the detail screen
@@ -116,7 +116,7 @@ function ArtifactsScreen() {
         ) : null}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-          {ARTIFACT_FILTERS.map(option => {
+          {artifactFiltersFor(artifacts.data?.artifacts ?? []).map(option => {
             const selected = option.key === filter
 
             return (
