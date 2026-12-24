@@ -1268,6 +1268,19 @@ def check_apps(module, client, base: str, home: Path) -> None:
         if "error" not in call("artifact_save", args):
             fail(f"artifact_save with {what} should be an error")
 
+    # A page the agent saved must not be a page on this host's own origin
+    # when a signed-in browser opens it; a picture or a document is left be.
+    page_row = call("artifact_save", {"name": "report.html", "content": "<!doctype html><title>R</title><script>1</script>"})
+    served = client.get(f"{base}/artifacts/{page_row['id']}/content")
+
+    if served.status_code != 200 or not served.headers.get("content-security-policy", "").startswith("sandbox"):
+        fail(f"an HTML artifact should be served sandboxed, got {dict(served.headers)!r}")
+    if "allow-same-origin" in served.headers["content-security-policy"]:
+        fail("a sandboxed artifact must not be given this host's origin back")
+    for other in (saved["id"], image["id"]):
+        if "content-security-policy" in client.get(f"{base}/artifacts/{other}/content").headers:
+            fail("only artifacts that can carry script are sandboxed")
+
     # --- The routes the phone uses ----------------------------------------
     listed_rows = client.get(f"{base}/artifacts?kind=app").json()["artifacts"]
 

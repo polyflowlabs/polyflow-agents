@@ -274,6 +274,10 @@ def _version_or_404(artifact_id: str, v: int | None) -> Dict[str, Any]:
     return kept
 
 
+# Types a browser runs script from when it opens them as a page.
+_ACTIVE_MIME_TYPES = frozenset({"text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml"})
+
+
 def _serve(row: Dict[str, Any], *, download: bool) -> FileResponse:
     path = artifacts.file_path(row)
 
@@ -283,18 +287,29 @@ def _serve(row: Dict[str, Any], *, download: bool) -> FileResponse:
         # 404 that reads as a bad id.
         raise HTTPException(status_code=410, detail="artifact bytes are missing")
 
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        # The bytes for a given id and version never change, so a client
+        # may keep them; a rewrite bumps the version and the URL with it.
+        "Cache-Control": "private, max-age=86400",
+        "ETag": f'"{row["sha256"]}"',
+    }
+
+    # A page the agent wrote, opened in a browser that is signed in to this
+    # host, would otherwise be a page *on this host's origin*: its script
+    # could call every route here as the person. `sandbox` gives it an origin
+    # of its own instead. Scripts still run, so a report with a chart in it
+    # still draws. Only for types that can carry script: a sandboxed PDF is
+    # one some browsers refuse to show at all.
+    if str(row["mime_type"]).split(";")[0].strip().lower() in _ACTIVE_MIME_TYPES:
+        headers["Content-Security-Policy"] = "sandbox allow-scripts allow-popups"
+
     return FileResponse(
         path=str(path),
         media_type=str(row["mime_type"]),
         filename=str(row["name"]),
         content_disposition_type="attachment" if download else "inline",
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            # The bytes for a given id and version never change, so a client
-            # may keep them; a rewrite bumps the version and the URL with it.
-            "Cache-Control": "private, max-age=86400",
-            "ETag": f'"{row["sha256"]}"',
-        },
+        headers=headers,
     )
 
 
