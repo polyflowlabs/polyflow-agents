@@ -94,6 +94,15 @@
             "usesCleartextTraffic": true
           }
         }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Polyflow Agents uses the camera to scan your host's pairing code, and so you can show your agent what you are looking at.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true,
+          "microphonePermission": "Polyflow Agents uses the microphone so you can dictate a message to your agent."
+        }
       ]
     ],
     "experiments": {
