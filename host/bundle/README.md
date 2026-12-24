@@ -118,7 +118,7 @@ The app shows one server with two agents.
 |---|---|---|
 | Model | The local one | The provider you connect |
 | Memory | The store: your mail and calendar | Its own notes; no key to the store |
-| Tools | Memory and questions | Shell, files, code, computer use, web, skills |
+| Tools | Memory, questions, and building apps | Shell, files, code, computer use, web, skills, and building apps |
 | Where its tools run | Nowhere: it has none that run | The sandbox |
 
 ```bash
@@ -144,7 +144,10 @@ what the cloud agent can do there, not about a wall between two machines:
   the sandbox, but the Python the model writes for it runs in Hermes's
   container, where it could read the store's key. The cloud agent browses
   through computer use instead. Image reading, delegation and scheduled jobs
-  are left out until they are checked. Add one to `CLOUD_TOOLSETS` in
+  are left out until they are checked. Building apps and saving files
+  (the `apps` toolset, from the Polyflow plugin) is given to both agents: those
+  tools take their content in the call and write it into the plugin's own
+  store, and read nothing. Add one to `CLOUD_TOOLSETS` in
   [`agent/start.py`](agent/start.py) only after showing it cannot read a file
   there.
 - Hermes downloads nothing into itself after the image is built.

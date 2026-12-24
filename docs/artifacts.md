@@ -6,6 +6,9 @@ serve`, and real turns have filled the store — `write_file` reports and pages,
 generated images, and pictures sent from the app — with versions kept on
 rewrite (§4.2) and titles derived and backfilled (§4.3, deployed 2026-09-12).
 
+Apps (§8) are the exception to that status line: built and tested offline,
+and **not yet run on a device or against a live host**.
+
 An *artifact* is a file that passed through a conversation: something the agent
 wrote or generated, or an image the phone sent it. Hermes has no such noun —
 upstream there is only tool output, and an uploaded image survives only as an
@@ -86,6 +89,11 @@ the same judgement `record` uses for `kind`) is logged and skipped. Data files
 — a CSV, a JSON export — are kept, since those are as often the deliverable as
 the plumbing. The `code` kind stays in the taxonomy for rows stored before this
 rule.
+
+An agent can also hand the store a file directly, with the `artifact_save`
+tool, or build an app with `app_create` (§8). Those carry the content in the
+call, so they work where this hook finds nothing to copy: an agent whose files
+are written in another container, or one with no file tools at all.
 
 Nothing is captured from `terminal`, `patch` or `execute_code`. The bundled
 `disk-cleanup` plugin shows the terminal-output path-grep pattern is workable,
@@ -364,3 +372,252 @@ reverse proxy that satisfies the gate for that one prefix — is the whole gap.
 - No title from a PDF's or an Office file's own metadata. Both carry one, but
   reading it means a parser the plugin does not ship; the filename is the
   agent's summary of the file and is what it gets.
+
+## 8. Apps
+
+An app is an artifact the agent *built to be used*: a few HTML, CSS and
+JavaScript files that open full screen on the phone. A habit tracker, a
+calculator, a small game, a dashboard over a public API. It sits in the
+Artifacts list beside the reports and pictures, marked "App", and tapping it
+runs it.
+
+Everything in this section follows from one assumption: **an app is hostile
+code.** It was written by a model, possibly after the model read something
+written to steer it. The phone runs it anyway, so the phone gives it nothing it
+could misuse: no address of the host, no cookie, no network, and one narrow way
+to ask for anything.
+
+Nothing in this section has been run on a device. §8.5 says what that leaves
+unknown.
+
+### 8.1 What the agent can build
+
+The plugin registers five tools with Hermes (`tools.py`, toolset `apps`). They
+*carry* the content, which is the difference from §3: the capture hook reads a
+path off the disk of the process that ran the turn, and in the bundle that
+finds nothing — the cloud agent writes inside its sandbox container and the
+private agent has no file tools at all.
+
+| Tool | Does |
+|---|---|
+| `app_create` | `{name, files, description?, entry?, domains?}` → a new app, version 1 |
+| `app_update` | `{id, files?, name?, description?, entry?, domains?}` → a new version; files not named stay, a path set to `null` is removed, `domains` replaces the list |
+| `app_read` | `{id}` → the manifest; `{id, path}` → one file's content |
+| `app_list` | this agent's apps, newest first |
+| `artifact_save` | `{name, content, mime_type?, encoding?}` → an ordinary artifact from content rather than from a path; the same name in the same session is a new version of it |
+
+A refusal comes back as `{"error": "…"}` in words the model can act on. The
+tools write into the plugin's store and read nothing else: not the knowledge
+store, not the environment, not a file outside the store (`test_bundle.py`
+holds them to that), which is why both of the bundle's agents may have them.
+
+Apps belong to the agent that built them. A row of kind `app` records its
+profile, and every tool and route looks an app up under the caller's profile
+and finds nothing under another: the cloud agent cannot list, read or change an
+app the private agent made, and the phone's Artifacts list for one agent does
+not show the other's apps.
+
+**Enabling the tools.** A Hermes that predates `register_tool` simply does not
+get them (the plugin's hooks and routes are unaffected). On one that has it, a
+plugin toolset is on unless a profile's `platform_toolsets` says otherwise; the
+bundle names `apps` explicitly for both profiles (`host/bundle/agent/start.py`).
+On a hand-built host, add `apps` to the profile's toolset list for the platform
+in use if the tools do not appear.
+
+### 8.2 The manifest and the limits
+
+An app is stored as an artifact whose bytes are its manifest, so it is listed,
+titled, versioned (§4.2) and deleted like any other. The files themselves are
+kept by content hash under `artifacts/apps/<id>/`; a kept version holds the
+manifest that names its files, and a file no kept version names is removed.
+
+```json
+{
+  "id": "7ea032778455c71a60a773d3",
+  "name": "Habit tracker",
+  "description": "Tick off daily habits.",
+  "entry": "index.html",
+  "files": [{ "path": "index.html", "size": 1840, "sha256": "…" }],
+  "domains": ["api.open-meteo.com"],
+  "version": 3,
+  "profile": "default",
+  "createdAt": 1766500000000,
+  "updatedAt": 1766503600000
+}
+```
+
+| Limit | Value |
+|---|---|
+| Files | 64 |
+| One file | 512 KB |
+| One app | 2 MB |
+| Path | relative, `/`-separated, at most 6 deep and 100 long; letters, digits, `.`, `-`, `_`; no segment starting with a dot; no `..`, no absolute path, no backslash, no control character |
+| Types | `html css js mjs json svg txt md` as text; `png jpg jpeg gif webp woff2 wasm` as base64 |
+| Entry | one of the files, and an `.html` |
+| Domains | 10; a hostname, optionally led by `*.`; lowercased; no scheme, port, path or credentials; no IP address; nothing local or private (`localhost`, `.local`, `.internal`, `.lan`, `.home`, `.corp`, `.arpa`, tailnet names, and the like) |
+| Stored data | JSON; 64 KB a value, 200 keys and 1 MB an app; a key is 1–128 of letters, digits, `.`, `-`, `_`, `:` and does not start with `.` or `-` |
+
+The host checks all of this when the agent builds. The phone checks all of it
+again (`domain/apps.ts`, `apps/domains.ts`) and refuses a manifest whole if any
+part fails: the host is where the agent lives, and an agent that found a way
+around the host's checks must not have found a way around the phone's.
+
+| Route | Does |
+|---|---|
+| `GET /apps?profile=` | this profile's manifests |
+| `GET /apps/{id}?v=&profile=` | one manifest, current or a kept version |
+| `GET /apps/{id}/files/{path}?v=&profile=` | one file's bytes. Always an attachment, with `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff`: an app's page must never render on the host's own origin, where the host's cookies are |
+| `GET /apps/{id}/data?profile=` | the keys the app has kept |
+| `GET` / `PUT` / `DELETE /apps/{id}/data/{key}?profile=` | one value: `{value}` |
+
+Deleting the artifact (`DELETE /artifacts/{id}`) removes the app, its files, its
+kept versions and its data.
+
+### 8.3 How the phone runs one
+
+**From a folder, not from the host.** The phone fetches the manifest and the
+files through its backend, with its own credentials, checks each file's size and
+sha256 against the manifest, and lays them out in a folder under its cache
+directory (`platform/app-cache.ts`). The web view is pointed at that folder.
+It is never given a URL on the host, so there is no host origin for the page to
+be on, no cookie it could send, and nothing in the page that names where the
+host is. An app with one file that does not match its hash is not run.
+
+**With a policy at the top of every page.** Each `.html` file is written out
+with a content security policy as its first bytes (`apps/csp.ts`) — ahead of
+anything the agent wrote, not "inside the head", since finding the head means
+reading hostile markup. The policy allows the app's own files and nothing else:
+no connections, no frames, no workers, no plugins, no form posts, no `<base>`,
+no `eval`. An SVG with anything in it that could run is not written to the
+folder at all, since opened as a document it would be a page without the
+policy.
+
+**With only the domains the person allowed.** A manifest *asks* for domains.
+Before an app first runs, and again when a new version names a domain not yet
+answered for, a sheet lists them, each with its own switch. Allowed ones are
+added to the policy — `https` and `wss` only, for connections, pictures, media
+and fonts, never for script. Refused ones are not in it. "Not now" answers
+nothing and the app runs without. The answers are kept on the phone, per agent
+and per app (`state/app-grants.ts`), never on the host: a host that could store
+"allowed" would be an agent granting its own app the network. A domain that
+would take in the host's own address is never offered.
+
+For an app built by the host's primary agent — on Hermes the default profile,
+the one that may read mail and notes — the sheet says what the two halves add
+up to: an app that can ask that agent (§8.4) and reach an outside address is a
+way out for private data.
+
+**With nowhere to go.** Every navigation the web view reports is judged
+(`apps/navigation.ts`). The app's own `.html` pages are allowed. A web link is
+never loaded in the app; it is offered to the system browser after a question
+that shows the whole address, at most one at a time, and not at all after three
+refusals. Everything else — `javascript:`, `data:`, `blob:`, `file:` outside
+the folder, `tel:`, another app's scheme, a frame — is refused. The screen also
+watches where the web view says it *is*, and closes the app if that is ever
+anything but one of its pages.
+
+**With its own bar.** Close, the app's name and a menu (reload, permissions,
+delete) are drawn by the phone above the web view, not over it, so a page
+cannot cover them.
+
+### 8.4 The bridge
+
+A page has one way to reach anything: `window.polyflow`, injected before the
+page's own script runs. Every call is a `postMessage` to the screen
+(`app/apps/[id].tsx`), which parses it, checks it and counts it
+(`apps/bridge.ts`) before anything reaches the backend. There is no host route
+for an app to call; the phone does the calling.
+
+| Call | Does |
+|---|---|
+| `polyflow.storage.get(key)` / `set(key, value)` / `remove(key)` / `keys()` | the app's own JSON store on the host (§8.2), which follows the app across phones |
+| `polyflow.ask(prompt)` | one text answer from the agent that built the app |
+| `polyflow.app.info()` | `{id, name, version, theme}` |
+| `polyflow.close()` | closes the app |
+
+A message is at most 80 KB, is acted on only if it came from one of the app's
+own pages, and names one of exactly these methods with exactly these fields;
+nothing else in it is read. At most 16 calls are in flight. More than 240
+messages in a second ends the app's run. An error handed back to the page is
+one of a few fixed sentences, never the host's own error text, which could name
+the host.
+
+**`ask`** goes to the same agent — the backend the app was loaded through — and
+to no other. It runs in a conversation of the app's own, made the first time an
+opening of the app asks and titled `App: <name>`; it is never the conversation
+the person is in. That conversation stays in History, which is where a person
+can read what an app has been asking. One question at a time, twenty per
+opening, 8,000 characters a question, three minutes an answer. The bar shows
+"Asking the agent…" while one runs. The agent is told, ahead of the app's
+words, that an app is speaking and not the person. Nobody is watching the turn,
+so an approval the agent stops to ask for is denied and a question it asks is
+told there is no one to answer.
+
+### 8.5 Known weak points
+
+Stated plainly, because the isolation is the feature.
+
+- **Nothing here has run on a phone.** The pure rules are tested (§8.6). How
+  the two web views actually treat a `file:` page under this policy is not:
+  whether `'self'` and `file:` behave as intended, whether the app's own
+  sub-pages and assets all load, whether the after-the-fact check ever fires on
+  a legitimate page. Expect the first run on a device to find something.
+- **Android cannot give the web view one folder.** iOS is told the app's folder
+  and can read nothing beside it. Android's web view has file access on or off;
+  it is on, with `allowFileAccessFromFileURLs` and
+  `allowUniversalAccessFromFileURLs` off, so a page cannot *read* another file
+  with `fetch` — but it can name one in an `<img>` or `<script>` tag and learn
+  whether it loaded, and a script file elsewhere in the app's sandbox that
+  happened to be valid JavaScript would run. Other apps' run folders are
+  deleted when a newer version is laid out, not when an app is closed.
+- **Android answers a navigation by a deadline.** The web view asks the phone's
+  JavaScript before following a link and takes no answer within 250 ms as yes
+  (`RNCWebViewClient.shouldOverrideUrlLoading`). A page that left for a web
+  address during a stall would be closed by the after-the-fact check, but the
+  request — and whatever was in its URL — would already have gone. The flood
+  limit on bridge messages exists to keep a page from causing the stall.
+- **Android may hand over the microphone or camera.** The web view grants a
+  page's capture request without a prompt when Polyflow itself already holds
+  the permission, which it does for the microphone once voice has been used.
+  The bridge script removes `navigator.mediaDevices` and the older entry points
+  before the page runs, but a page can sometimes recover them from a fresh
+  frame. iOS is told to deny. Closing this properly needs a native change to
+  the web view's permission handler.
+- **Some network paths are not a policy's to govern.** WebRTC and DNS
+  prefetching are not covered by `connect-src` everywhere. The policy carries
+  `webrtc 'block'` and the bridge script removes the constructors; both are
+  best effort.
+- **A link is a message.** An app can put data in a web address and ask to open
+  it. The person is shown the address and must agree, but a long query string
+  is not something people read.
+- **A wildcard is as wide as it says.** `*.example.com` is every name under
+  it. There is no public-suffix list on either side, so `*.co.uk` is refused
+  only by the person.
+- **`ask` reaches whatever the agent can reach.** An app of the private agent
+  can ask it for something private and, with a granted domain, send the answer
+  out. The sheet says so; nothing prevents it. The agent's note about who is
+  speaking is advice to a model, not a wall. An app can also ask the agent to
+  remember something, which outlives the app.
+- **The bridge is only as honest as the messages' source.** The screen acts on
+  a message only when the web view reports one of the app's pages as its
+  origin. A frame inside the page would post under the same report; frames are
+  forbidden by the policy and by the navigation rules, and that is what this
+  rests on.
+- **Modules, workers and `fetch` of the app's own files do not work**, because
+  the pages are opened from disk. The tool descriptions say so. `mjs` and
+  `wasm` are accepted as file types and are of little use until that changes.
+- **The host trusts its own `session_id`.** `artifact_save` and the app tools
+  record the session Hermes passes the tool handler. That this is the same id
+  the phone knows the conversation by has been read in the source, not
+  observed.
+
+### 8.6 Where the rules are tested
+
+`__tests__/unit/app-*.test.ts`: domain cleaning and matching (look-alike hosts,
+credentials in URLs, ports, encodings, private names), the policy and its
+placement in a hostile page, SVG screening, navigation, grant bookkeeping, the
+bridge's parsing and limits (with the injected script run in a bare JavaScript
+context), `ask`, and the manifest. `scripts/plugin-api-check.py` exercises the
+host: the tools against a fake Hermes context, every limit, the per-profile
+separation, the routes and the data store. `host/bundle/test_bundle.py` holds
+the toolset lists and what `tools.py` may import.
