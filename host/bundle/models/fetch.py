@@ -36,7 +36,8 @@ def ram_gib() -> float:
 def vram_gib() -> float:
     """The largest card's memory. Only AMD says so in sysfs; others read as 0."""
     best = 0
-    for path in glob.glob("/host-drm/card*/device/mem_info_vram_total"):
+    # A container sees the machine's own /sys, read-only, without being given it.
+    for path in glob.glob("/sys/class/drm/card*/device/mem_info_vram_total"):
         try:
             best = max(best, int(open(path).read()))
         except (OSError, ValueError):

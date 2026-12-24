@@ -10,5 +10,3 @@ services:
   models:
     environment:
       POLYFLOW_GPU: "1"
-    volumes:
-      - /sys/class/drm:/host-drm:ro
