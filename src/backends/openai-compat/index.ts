@@ -14,7 +14,6 @@ import {
   type ConnectionState,
   createObservable,
   type EventRecord,
-  type KanbanBoard,
   type Observable,
   type PromptResult,
   type SessionUpdate,
@@ -24,7 +23,7 @@ import {
 export const OPENAI_COMPAT_CAPABILITIES: Capabilities = {
   sessions: { search: false, rename: true, pin: true },
   settings: { schemaDriven: false, model: true, providers: false, sessionModel: false },
-  extras: { cron: false, skills: false, mcp: false, boards: false },
+  extras: { cron: false, skills: false, mcp: false },
   approvals: { requests: false, policy: false },
   logs: { events: true },
   media: { images: true, audioIn: false, audioOut: false },
@@ -140,18 +139,6 @@ export class OpenAiCompatBackend implements AgentBackend {
 
   async listSkills(): Promise<never> {
     throw new NotImplemented('skills')
-  }
-
-  async listKanbanBoard(): Promise<KanbanBoard> {
-    throw new NotImplemented('boards')
-  }
-
-  async updateKanbanCard(): Promise<never> {
-    throw new NotImplemented('boards')
-  }
-
-  async createKanbanCard(): Promise<never> {
-    throw new NotImplemented('boards')
   }
 
   async getModel(): Promise<string | null> {

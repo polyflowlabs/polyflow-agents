@@ -97,11 +97,10 @@ const PREVIEW_WIDTH = 200
 /**
  * A job at the size of an artifact tile, for the strip under a message.
  *
- * The same footprint as the kanban and artifact previews, so a turn that
- * scheduled a job and wrote a file shows two strips of the same kind of
- * thing. `caption` is what the agent did — Scheduled, Updated, Paused — and
- * sits where the kanban tile puts its status, because for a card in a
- * transcript that is the news.
+ * The same footprint as the artifact previews, so a turn that scheduled a
+ * job and wrote a file shows two strips of the same kind of thing. `caption`
+ * is what the agent did — Scheduled, Updated, Paused — and sits where a
+ * status would, because for a card in a transcript that is the news.
  */
 export function ScheduledJobPreview({
   job,

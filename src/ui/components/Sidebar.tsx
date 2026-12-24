@@ -17,7 +17,7 @@ import { Icon } from './Icon'
 import { Text } from './Text'
 
 /** The drawer's destinations, as expo-router's typed routes see them. */
-export type SidebarPath = '/' | '/sessions' | '/artifacts' | '/boards' | '/scheduled' | '/settings'
+export type SidebarPath = '/' | '/sessions' | '/artifacts' | '/scheduled' | '/settings'
 
 const MAX_WIDTH = 320
 const WIDTH_FRACTION = 0.84
@@ -58,7 +58,6 @@ export function Sidebar({
   activePath,
   paired,
   supportsArtifacts,
-  supportsBoards,
   supportsScheduled,
   onOpenSession,
   onNavigate,
@@ -80,7 +79,6 @@ export function Sidebar({
   paired: boolean
   /** Whether the host keeps artifacts (`docs/artifacts.md`); the row is absent, not disabled, without it. */
   supportsArtifacts: boolean
-  supportsBoards: boolean
   /** Whether the agent has a scheduler (§7.20); absent, not disabled, without one. */
   supportsScheduled: boolean
   onOpenSession: (id: string) => void
@@ -145,18 +143,6 @@ export function Sidebar({
               onPress={() => {
                 onDismiss()
                 onNavigate('/artifacts')
-              }}
-            />
-          ) : null}
-          {supportsBoards ? (
-            <NavRow
-              icon="table-columns"
-              label="Boards"
-              disabled={!paired}
-              selected={activePath === '/boards'}
-              onPress={() => {
-                onDismiss()
-                onNavigate('/boards')
               }}
             />
           ) : null}

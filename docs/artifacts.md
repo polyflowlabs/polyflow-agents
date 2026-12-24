@@ -289,7 +289,7 @@ reverse proxy that satisfies the gate for that one prefix — is the whole gap.
   `push.register` — the route exists once the plugin is installed. A host
   without it answers 404, which the Artifacts screen reports as "not set up on
   this host" rather than as a failure.
-- **Screen:** `/artifacts`, in the sidebar between Sessions and Boards. Grouped
+- **Screen:** `/artifacts`, in the sidebar between Sessions and Scheduled. Grouped
   by day; images as tiles, everything else as rows labelled by title (§4.3).
   Filter by kind. A chat's header links to the same screen scoped to that
   session.
@@ -316,8 +316,8 @@ reverse proxy that satisfies the gate for that one prefix — is the whole gap.
   on iOS, whose WebView draws one; Android's has no viewer, so a PDF there
   keeps the detail screen and its share button. Everything else — plain text,
   code, images, Office files — is the detail screen. The sheet's heading is
-  the title, and a long press on it renames, the way a board card's or a
-  scheduled job's does. The header also carries an info button opposite its
+  the title, and a long press on it renames, the way a scheduled job's
+  does. The header also carries an info button opposite its
   close button: the sheet leaves and the detail screen arrives, so a page, a
   report or a table — the types the agent produces most — is never a dead
   end with no way to its provenance, its link, its versions or its delete.

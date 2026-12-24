@@ -534,57 +534,6 @@ export interface DeliveryTarget {
   hint: string | null
 }
 
-export type KanbanStatus = 'backlog' | 'in_progress' | 'testing' | 'done' | 'blocked' | 'other'
-
-export interface KanbanCardSummary {
-  id: string
-  title: string
-  description: string
-  status: KanbanStatus
-  statusLabel: string
-  checked: boolean
-  branch?: string | null
-  pr?: string | null
-  risk?: string | null
-  /**
-   * The board's own ordering weight — higher is more urgent, matching
-   * `hermes kanban`'s `priority DESC`. Absent from a host whose plugin
-   * predates it, which is why it is optional rather than defaulted to zero:
-   * "not reported" and "set to zero" should not look the same.
-   */
-  priority?: number | null
-  updatedAt?: number | null
-  body?: string
-}
-
-export interface KanbanColumn {
-  id: KanbanStatus | string
-  title: string
-  cards: KanbanCardSummary[]
-}
-
-export interface KanbanBoard {
-  title: string
-  source: string
-  updatedAt: number | null
-  columns: KanbanColumn[]
-}
-
-export interface KanbanCardCreate {
-  title: string
-  body?: string
-}
-
-export type KanbanMoveTarget =
-  | { kind: 'column'; status: KanbanStatus }
-  | { kind: 'archive' }
-
-export interface KanbanCardUpdate {
-  title?: string
-  body?: string
-  move?: KanbanMoveTarget
-}
-
 /**
  * How the app draws an artifact. Decided on the host, once, from the MIME
  * type and extension, so every client agrees on what is an image.

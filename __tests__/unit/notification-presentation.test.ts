@@ -78,7 +78,7 @@ describe('visibleSessionFromPath', () => {
   })
 
   it('reports no open chat for every other screen', () => {
-    for (const path of ['/', '/sessions', '/settings', '/boards', '/voice/s1', '/chat']) {
+    for (const path of ['/', '/sessions', '/settings', '/voice/s1', '/chat']) {
       expect(visibleSessionFromPath(path)).toBeNull()
     }
   })

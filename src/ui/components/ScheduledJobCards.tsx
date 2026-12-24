@@ -21,7 +21,7 @@ const Context = createContext<ScheduledJobCardsContext | null>(null)
 
 /**
  * Turns the agent's `cronjob` tool calls in the transcript into the jobs they
- * made, the way `KanbanMentionProvider` turns `[[links]]` into cards.
+ * made.
  *
  * Wraps the Chat screen so every card in the session resolves against one
  * copy of the list and the detail sheet is mounted once above the list. The
