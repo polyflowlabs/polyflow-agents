@@ -66,7 +66,13 @@ LOOK_FORMAT = (
     "at. The camera opens on the watch and the photo comes back as the user's next message. Ask "
     "only when a photo is needed; never when one came with this message."
 )
-LOOK_REMINDER = '(The watch has a camera: "look": true asks for a photo, as before.)'
+# Whole in itself: a session begun before the watch had a camera, or before
+# the bridge knew of one, has never had the words above.
+LOOK_REMINDER = (
+    '(The watch has a camera. When you need to see something to answer, do not just ask in words: '
+    'add "look": true and say in "short" what to point the camera at. The camera then opens by '
+    "itself and the photo comes back as the next message.)"
+)
 WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
 
 # Moments (docs/charm.md §5.2): a triage the bridge starts on a raise.
