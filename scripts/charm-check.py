@@ -983,6 +983,91 @@ def standing() -> None:
 
     check("asking to stop ends the watch it names, and only that one",
           asyncio.run(unwatching()) == ["the price of the Fairphone drops below 500"])
+    # The voice inbox: reminders, lists and notes kept from a reply.
+    def inbox_clean():
+        for path in (store.reminders_path(), store.lists_path(), store.notes_path()):
+            path.unlink(missing_ok=True)
+
+    async def keeping(reply, said="keep this"):
+        host, bridge, device, transport = setup(json.dumps({"short": "Done.", "full": "Done.", **reply}))
+        await bridge._run_turn(device, said)
+        return host, bridge, device, transport
+
+    inbox_clean()
+    asyncio.run(keeping({"remind": {"what": "call the dentist", "in_minutes": 20}}))
+    kept = store.load_reminders()
+    check("a reminder in so many minutes is kept for that time",
+          len(kept) == 1 and kept[0]["what"] == "call the dentist" and 1190 < kept[0]["at"] - time.time() < 1210)
+    asyncio.run(keeping({"remind": {"what": "take the bins out", "at": "2031-03-14T09:00"}}))
+    at = [r["at"] for r in store.load_reminders() if r["what"] == "take the bins out"]
+    check("one for a time of day is kept for that time, as this machine keeps time",
+          at == [time.mktime((2031, 3, 14, 9, 0, 0, 0, 0, -1))])
+    asyncio.run(keeping({"remind": {"what": "nothing", "at": "soon"}}))
+    check("a reminder with no time is not kept", len(store.load_reminders()) == 2)
+    host, _, _, _ = asyncio.run(keeping({}, "What reminders do I have?"))
+    check("the agent is told the time and the reminders set",
+          "It is " in host.prompts[-1] and "call the dentist" in host.prompts[-1] and "take the bins out" in host.prompts[-1])
+    asyncio.run(keeping({"unremind": "the dentist"}))
+    check("a reminder is cancelled by a few words naming it", [r["what"] for r in store.load_reminders()] == ["take the bins out"])
+
+    async def ringing(dnd=False, quiet=False):
+        inbox_clean()
+        fresh_state(store)
+        settings = {"quiet_start": "00:00", "quiet_end": "23:59"} if quiet else {"quiet_start": None, "quiet_end": None}
+        bridge = bridge_mod.Bridge(ScriptedHermes("{}"), gate_mod.Gate(settings), require_token=False)
+        transport = Transport()
+        device = bridge_mod.Device("sim", transport)
+        device.state["dnd"] = dnd
+        bridge.devices["sim"] = device
+        store.add_reminder("call the dentist", time.time() - 1)
+        store.add_reminder("later on", time.time() + 3600)
+        await bridge.housekeeping()
+        await bridge.housekeeping()
+        return [f for f in transport.frames if f.get("type") == "card"], store.load_reminders()
+
+    cards, left = asyncio.run(ringing())
+    check("a reminder becomes a card at its time, once, and the others wait",
+          len(cards) == 1 and cards[0]["title"] == "Reminder" and cards[0]["body"] == "call the dentist"
+          and [r["what"] for r in left] == ["later on"])
+    check("it can be done or put off", cards[0]["actions"] == ["done", "snooze"])
+    cards, _ = asyncio.run(ringing(quiet=True))
+    check("a reminder comes in quiet hours: the person chose the time", len(cards) == 1)
+    cards, _ = asyncio.run(ringing(dnd=True))
+    check("but not through do not disturb", cards == [])
+
+    inbox_clean()
+    asyncio.run(keeping({"list": {"name": "the Shopping list", "add": ["milk", "eggs", "Milk"]}}))
+    asyncio.run(keeping({"list": {"name": "shopping", "add": "bread", "remove": ["eggs"]}}))
+    check("a list is added to and taken from, under one name however it is said",
+          store.load_lists() == {"shopping": ["milk", "bread"]})
+    host, _, _, _ = asyncio.run(keeping({}, "What's on the shopping list?"))
+    check("the agent is told what the lists hold", "The shopping list: milk, bread." in host.prompts[-1])
+    asyncio.run(keeping({"list": {"name": "shopping", "clear": True}}))
+    check("a list emptied is gone", store.load_lists() == {})
+
+    asyncio.run(keeping({"note": "the spare key is with Sam"}))
+    asyncio.run(keeping({"note": "the wifi password is on the fridge"}))
+    host, _, _, _ = asyncio.run(keeping({}, "Where is the spare key?"))
+    check("notes are kept and told to the agent, newest first",
+          "Notes kept, newest first: the wifi password is on the fridge; the spare key is with Sam." in host.prompts[-1])
+    asyncio.run(keeping({"unnote": "the wifi password"}))
+    check("a note is dropped by a few words naming it", [n["text"] for n in store.load_notes()] == ["the spare key is with Sam"])
+    inbox_clean()
+
+    async def retold():
+        host, bridge, device, transport = setup(json.dumps({"short": "Hi.", "full": "Hi."}))
+        await bridge._run_turn(device, "one")
+        await bridge._run_turn(device, "two")
+        reminded = host.prompts[-1].startswith(bridge_mod.RESPONSE_REMINDER)
+        old, bridge_mod.RESPONSE_FORMAT = bridge_mod.RESPONSE_FORMAT, bridge_mod.RESPONSE_FORMAT + " And one thing more."
+        try:
+            await bridge._run_turn(device, "three")
+            return reminded, host.prompts[-1].startswith(bridge_mod.RESPONSE_FORMAT)
+        finally:
+            bridge_mod.RESPONSE_FORMAT = old
+
+    check("instructions that have changed are given in full again to a session told the old ones", asyncio.run(retold()) == (True, True))
+
     async def looking(camera, images=()):
         host, bridge, device, transport = setup(json.dumps({"short": "Show me the label.", "full": "I need to see it.", "look": True}))
         device.camera = camera

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
+import hashlib
 import hmac
 import json
 import logging
@@ -18,7 +20,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
 
 from . import protocol, store, triage
-from .gate import Gate, Proposal
+from .gate import REMINDER_SOURCE, Gate, Proposal
 from .hermes import HermesError, HermesPort, TurnListener, pcm_to_wav
 from .context import Context
 from .models import Models, split_id
@@ -52,12 +54,22 @@ RESPONSE_FORMAT = (
     'do not promise to remember: add "watch": {"what": "what to check and what counts as it '
     'having happened, complete enough to act on without this conversation", "days": 7}, and say '
     'in "short" that you will let them know. When they ask you to stop watching something, '
-    'add "unwatch" with a few words naming it.'
+    'add "unwatch" with a few words naming it.\n'
+    "You keep the user's reminders, lists and notes by adding fields to the reply; nothing else "
+    "keeps them, so never say you have without the field. "
+    'A reminder: "remind": {"what": "call the dentist", "at": "2026-03-14T09:00"}, the time in the '
+    'user\'s own time as told to you with each message, or "in_minutes": 20 in place of "at". '
+    'To cancel one: "unremind" with a few words naming it. '
+    'A list: "list": {"name": "shopping", "add": ["milk", "eggs"], "remove": ["bread"]}; '
+    '"clear": true empties it. A new name starts a new list. '
+    'A note: "note": "the spare key is with Sam"; to drop one, "unnote" with a few words naming it. '
+    "What is kept is told to you with each message: answer questions about it from that."
 )
 # What every later turn in a session carries instead (context.py).
 RESPONSE_REMINDER = (
     '(Reply in the same form as before: one JSON object with "short" and "full", and "widget", '
-    '"watch" or "unwatch" only where they apply. Look up anything that changes; never guess it.)'
+    '"watch", "unwatch", "remind", "unremind", "list", "note" or "unnote" only where they apply. '
+    "Look up anything that changes; never guess it.)"
 )
 # Added to either, for a watch with a camera.
 LOOK_FORMAT = (
@@ -183,6 +195,86 @@ def _short_and_full(reply: str) -> Optional[Tuple[str, str, Dict[str, Any]]]:
             found = (response["short"].strip(), response["full"].strip(), response)
         start = reply.find("{", start + 1)
     return found
+
+
+def _when(remind: Dict[str, Any], now: float) -> Optional[float]:
+    """The time a reminder is for, in epoch seconds, or None if it names none.
+    "at" is the user's own time, as this machine keeps it."""
+    minutes = remind.get("in_minutes")
+
+    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and 0 < minutes <= 366 * 24 * 60:
+        return now + float(minutes) * 60
+
+    try:
+        at = datetime.datetime.fromisoformat(str(remind.get("at") or "").strip().replace("Z", ""))
+    except ValueError:
+        return None
+
+    # A time with an offset is that moment; one without is local.
+    return at.timestamp()
+
+
+def _keep_inbox(response: Dict[str, Any], now: Optional[float] = None) -> None:
+    """Keep the reminders, lists and notes a reply asked for (store.py, "The voice inbox")."""
+    now = time.time() if now is None else now
+    remind = response.get("remind")
+
+    if isinstance(remind, dict) and str(remind.get("what") or "").strip():
+        at = _when(remind, now)
+
+        if at is None:
+            logger.warning("[charm] a reminder with no time it can be kept for: %r", remind)
+        else:
+            # One for a moment just gone is for now.
+            kept = store.add_reminder(str(remind["what"]), max(at, now), now)
+            logger.info("[charm] reminder kept: %s", kept and kept["what"])
+
+    unremind = response.get("unremind")
+
+    if isinstance(unremind, str) and unremind.strip():
+        logger.info("[charm] dropped %d reminder(s) matching %r", len(store.remove_reminders(unremind)), unremind)
+
+    change = response.get("list")
+
+    if isinstance(change, dict) and str(change.get("name") or "").strip():
+        held = store.change_list(change["name"], change.get("add"), change.get("remove"), change.get("clear") is True)
+        logger.info("[charm] list %r: %s", change["name"], f"{len(held[1])} item(s)" if held else "not kept")
+
+    note = response.get("note")
+
+    if isinstance(note, str) and note.strip():
+        store.add_note(note, now)
+
+    unnote = response.get("unnote")
+
+    if isinstance(unnote, str) and unnote.strip():
+        logger.info("[charm] dropped %d note(s) matching %r", len(store.remove_notes(unnote)), unnote)
+
+
+# The most of what is kept that goes with a turn. It is sent every time.
+KEPT_CHARS = 900
+
+
+def _kept_for_the_agent(now: Optional[float] = None) -> str:
+    """One line for the agent: the time, and what the voice inbox holds."""
+    now = time.time() if now is None else now
+    local = time.localtime(now)
+    parts = [time.strftime("It is %A %d %B %Y, %H:%M.", local)]
+    reminders = store.load_reminders()
+
+    if reminders:
+        soon = "; ".join(f"{r['what']} ({time.strftime('%a %d %b %H:%M', time.localtime(float(r['at'])))})" for r in reminders[:8])
+        parts.append(f"Reminders set: {soon}{' and more' if len(reminders) > 8 else ''}.")
+
+    for name, items in store.load_lists().items():
+        parts.append(f"The {name} list: {', '.join(items)}.")
+
+    notes = store.load_notes()
+
+    if notes:
+        parts.append("Notes kept, newest first: " + "; ".join(str(n["text"]) for n in reversed(notes[-6:])) + ".")
+
+    return "(" + protocol.clamp_text(" ".join(parts), KEPT_CHARS) + ")"
 
 
 class Transport(Protocol):
@@ -320,6 +412,19 @@ class Bridge:
             if now - float(question.get("at") or now) > QUESTION_TIMEOUT_S:
                 del self._questions[device_id]
                 await self._give_up_question(device_id, question, "no answer in time")
+
+        # A reminder whose time has come is a card, now.
+        for reminder in store.take_due_reminders():
+            await self.propose(
+                Proposal(
+                    title="Reminder",
+                    body=str(reminder["what"]),
+                    urgency="now",
+                    actions=("done", "snooze"),
+                    source=REMINDER_SOURCE,
+                    dedupe_key=f"remind:{reminder['id']}",
+                )
+            )
 
         if self.gate.release_digest():
             for device in self.devices.values():
@@ -674,6 +779,8 @@ class Bridge:
             listed = "; ".join(str(w["what"]) for w in watches)
             prompt = f"(You are already watching for the user: {listed})\n{prompt}"
 
+        prompt = f"{_kept_for_the_agent()}\n{prompt}"
+
         images, device.images = device.images, []
 
         await self._await_reply(
@@ -701,7 +808,9 @@ class Bridge:
         # Opened first: the host may have lost the session, and a new one has
         # been told nothing.
         session = await self.hermes.open_session(conversation)
-        instruct = not self.context.instructed(conversation, session)
+        # Which instructions these are: a session told an older set is told again.
+        told = hashlib.sha1((RESPONSE_FORMAT + (LOOK_FORMAT if camera else "")).encode()).hexdigest()[:12]
+        instruct = not self.context.instructed(conversation, session, told)
         form = RESPONSE_FORMAT if instruct else RESPONSE_REMINDER
 
         # Not with a photo: the agent has what it would ask for.
@@ -709,7 +818,7 @@ class Bridge:
             form = f"{form}\n{LOOK_FORMAT if instruct else LOOK_REMINDER}"
 
         reply = await self.hermes.run_turn(conversation, f"{form}\n\nUser request:\n{prompt}", images, listener)
-        self.context.replied(conversation, session, instructed=instruct)
+        self.context.replied(conversation, session, instructed=instruct, form=told)
 
         return reply
 
@@ -758,6 +867,7 @@ class Bridge:
             # The agent wants to see something: the watch opens its camera.
             look = device.camera and response.get("look") is True
             self._keep_watches(response)
+            _keep_inbox(response)
         else:
             logger.warning("[charm] agent did not return a valid short and full response")
             self.context.misread(self._conversation(device))

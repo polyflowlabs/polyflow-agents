@@ -40,16 +40,24 @@ class Context:
 
         return kept is None or self._clock() - float(kept.get("at") or 0) > self.fresh_after
 
-    def instructed(self, conversation: str, session: str) -> bool:
-        """Whether this session has been told how to reply, recently enough."""
+    def instructed(self, conversation: str, session: str, form: str = "") -> bool:
+        """Whether this session has been told how to reply, recently enough,
+        and in these words: `form` names the instructions as they are now, so
+        a session told an older set is told again."""
         kept = self._kept.get(conversation) or {}
 
-        return kept.get("session") == session and 0 < int(kept.get("turns") or 0) < REPEAT_EVERY
+        return (
+            kept.get("session") == session
+            and 0 < int(kept.get("turns") or 0) < REPEAT_EVERY
+            and str(kept.get("form") or "") == form
+        )
 
-    def replied(self, conversation: str, session: str, *, instructed: bool) -> None:
+    def replied(self, conversation: str, session: str, *, instructed: bool, form: str = "") -> None:
         """A turn ended. `instructed`: it carried the instructions in full."""
-        turns = 1 if instructed else int((self._kept.get(conversation) or {}).get("turns") or 0) + 1
-        self._keep(conversation, {"session": session, "at": self._clock(), "turns": turns})
+        was = self._kept.get(conversation) or {}
+        turns = 1 if instructed else int(was.get("turns") or 0) + 1
+        form = form if instructed else str(was.get("form") or "")
+        self._keep(conversation, {"session": session, "at": self._clock(), "turns": turns, "form": form})
 
     def misread(self, conversation: str) -> None:
         """The reply was not in the form asked for: say it in full next time."""
