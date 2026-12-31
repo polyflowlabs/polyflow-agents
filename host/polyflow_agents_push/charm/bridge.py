@@ -59,6 +59,14 @@ RESPONSE_REMINDER = (
     '(Reply in the same form as before: one JSON object with "short" and "full", and "widget", '
     '"watch" or "unwatch" only where they apply. Look up anything that changes; never guess it.)'
 )
+# Added to either, for a watch with a camera.
+LOOK_FORMAT = (
+    "This watch has a camera. When you need to see something to answer (a label, a screen, "
+    'an object, where the user is), add "look": true and say in "short" what to point the camera '
+    "at. The camera opens on the watch and the photo comes back as the user's next message. Ask "
+    "only when a photo is needed; never when one came with this message."
+)
+LOOK_REMINDER = '(The watch has a camera: "look": true asks for a photo, as before.)'
 WEATHER = ("clear", "cloudy", "rain", "snow", "storm", "fog")
 
 # Moments (docs/charm.md §5.2): a triage the bridge starts on a raise.
@@ -203,6 +211,7 @@ class Device:
         self.turn: Optional[asyncio.Task] = None
         self.speech: Optional[asyncio.Task] = None
         self.say_parts = False
+        self.camera = False
         self.lock = asyncio.Lock()
 
     async def send(self, kind: str, **fields: Any) -> None:
@@ -492,6 +501,8 @@ class Bridge:
         )
         # It can play a reply's speech as several clips, one after the other.
         device.say_parts = bool(hello.get("say_parts"))
+        # It can take a photo when the agent asks to see something.
+        device.camera = bool(hello.get("camera"))
         self.devices[device.id] = device
         logger.info("[charm] %s connected (fw %s)", device.id, device.state.get("fw"))
 
@@ -667,10 +678,21 @@ class Bridge:
 
         await self._await_reply(
             device,
-            lambda listener: self._ask(self._conversation(device), prompt, images, listener),
+            lambda listener: self._ask(
+                self._conversation(device), prompt, images, listener, camera=device.camera, seen=bool(images)
+            ),
         )
 
-    async def _ask(self, conversation: str, prompt: str, images: List[bytes], listener: TurnListener) -> str:
+    async def _ask(
+        self,
+        conversation: str,
+        prompt: str,
+        images: List[bytes],
+        listener: TurnListener,
+        *,
+        camera: bool = False,
+        seen: bool = False,
+    ) -> str:
         """One turn, with the instructions in full only if its session has not
         had them, in a new session if the last turn was hours ago."""
         if self.context.stale(conversation):
@@ -681,6 +703,11 @@ class Bridge:
         session = await self.hermes.open_session(conversation)
         instruct = not self.context.instructed(conversation, session)
         form = RESPONSE_FORMAT if instruct else RESPONSE_REMINDER
+
+        # Not with a photo: the agent has what it would ask for.
+        if camera and not seen:
+            form = f"{form}\n{LOOK_FORMAT if instruct else LOOK_REMINDER}"
+
         reply = await self.hermes.run_turn(conversation, f"{form}\n\nUser request:\n{prompt}", images, listener)
         self.context.replied(conversation, session, instructed=instruct)
 
@@ -724,9 +751,12 @@ class Bridge:
 
         parts = _short_and_full(reply)
         widget = None
+        look = False
         if parts:
             short, full, response = parts
             widget = _widget(response.get("widget"))
+            # The agent wants to see something: the watch opens its camera.
+            look = device.camera and response.get("look") is True
             self._keep_watches(response)
         else:
             logger.warning("[charm] agent did not return a valid short and full response")
@@ -739,7 +769,9 @@ class Bridge:
             spoken = full
         else:
             spoken = protocol.clamp_text(short, 160)
-            extra = {"widget": widget} if widget else {}
+            extra: Dict[str, Any] = {"widget": widget} if widget else {}
+            if look:
+                extra["look"] = True
             await device.send("turn", state="speaking", text=spoken, full_text=full, **extra)
         device.speech = asyncio.create_task(self._speak(device, spoken))
 
