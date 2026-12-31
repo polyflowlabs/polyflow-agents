@@ -570,6 +570,15 @@ class FakeHermes(HermesPort):
         return await asyncio.shield(work)
 
     async def _agent(self, conversation: str, text: str, images: List[bytes], listener: TurnListener) -> str:
+        asked = text.split("\n\nUser request:\n", 1)[-1].lower()
+
+        # "What is this?" with nothing to look at: ask for a photo, as a model
+        # told of the watch's camera would (bridge.py, LOOK_FORMAT).
+        if "what is this" in asked and not images:
+            await asyncio.sleep(self.delay)
+
+            return json.dumps({"short": "Show me.", "full": "I need to see it. Point the camera at it.", "look": True})
+
         answer = await self._answer(conversation, text, images, listener)
         first, separator, _ = answer.partition(". ")
         short = first + "." if separator else answer
