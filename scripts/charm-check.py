@@ -983,6 +983,26 @@ def standing() -> None:
 
     check("asking to stop ends the watch it names, and only that one",
           asyncio.run(unwatching()) == ["the price of the Fairphone drops below 500"])
+    async def looking(camera, images=()):
+        host, bridge, device, transport = setup(json.dumps({"short": "Show me the label.", "full": "I need to see it.", "look": True}))
+        device.camera = camera
+        device.images = list(images)
+        await bridge._run_turn(device, "How much sugar is in this?")
+        spoke = [f for f in transport.frames if f.get("type") == "turn" and f.get("state") == "speaking"]
+        return host.prompts[-1], spoke[-1]
+
+    prompt, spoke = asyncio.run(looking(True))
+    check("an agent that asks to look opens the camera of a watch that has one",
+          spoke.get("look") is True and spoke["text"] == "Show me the label.")
+    check("and is told it may ask, in full or as a reminder like the rest",
+          (bridge_mod.LOOK_FORMAT in prompt) == prompt.startswith(bridge_mod.RESPONSE_FORMAT)
+          and (bridge_mod.LOOK_REMINDER in prompt) == prompt.startswith(bridge_mod.RESPONSE_REMINDER))
+    prompt, spoke = asyncio.run(looking(False))
+    check("a watch without a camera is not asked, nor the agent told of one", "look" not in spoke and "camera" not in prompt)
+    prompt, spoke = asyncio.run(looking(True, [b"jpeg"]))
+    check("a turn that comes with a photo does not invite another",
+          bridge_mod.LOOK_FORMAT not in prompt and bridge_mod.LOOK_REMINDER not in prompt)
+
     fresh_state(store)
     store.watches_path().unlink(missing_ok=True)
     store.add_watch("gone", days=1, now=1000.0)
