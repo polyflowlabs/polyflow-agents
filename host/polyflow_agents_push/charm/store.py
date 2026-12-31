@@ -25,7 +25,7 @@ import secrets
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 try:
     import fcntl
@@ -93,6 +93,185 @@ def locked(name: str) -> Iterator[None]:
         finally:
             if fcntl is not None:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+# ── The voice inbox ──────────────────────────────────────────────────────────
+#
+# What the person says to keep: reminders ("remind me at nine to call the
+# dentist"), lists ("add milk to the shopping list") and notes ("note that
+# the spare key is with Sam"). The bridge records them from a turn's reply
+# and tells the agent what is kept with each later turn, so they can be read
+# back. A reminder becomes a card when its time comes (bridge.housekeeping).
+
+REMINDER_MAX = 40
+LIST_MAX = 12
+LIST_ITEMS_MAX = 60
+NOTE_MAX = 200
+
+
+def reminders_path() -> Path:
+    return ensure_root() / "reminders.json"
+
+
+def lists_path() -> Path:
+    return ensure_root() / "lists.json"
+
+
+def notes_path() -> Path:
+    return ensure_root() / "notes.json"
+
+
+def load_reminders() -> List[Dict[str, Any]]:
+    """The reminders waiting for their time, soonest first."""
+    data = read_json(reminders_path(), [])
+    kept = [r for r in data if isinstance(r, dict) and r.get("what") and isinstance(r.get("at"), (int, float))]
+
+    return sorted(kept, key=lambda r: float(r["at"]))
+
+
+def add_reminder(what: str, at: float, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """Keep a reminder for the time `at` (epoch seconds). None if it says nothing."""
+    now = time.time() if now is None else now
+    what = " ".join(str(what or "").split())[:200]
+
+    if not what:
+        return None
+
+    with locked("reminders"):
+        reminder = {"id": secrets.token_hex(3), "what": what, "at": float(at), "created": now}
+        # The furthest off make way: the next ones are the ones that matter.
+        kept = sorted(load_reminders() + [reminder], key=lambda r: float(r["at"]))[:REMINDER_MAX]
+        write_json_atomic(reminders_path(), kept)
+
+    return reminder
+
+
+def take_due_reminders(now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """The reminders whose time has come, which are no longer kept."""
+    now = time.time() if now is None else now
+
+    with locked("reminders"):
+        reminders = load_reminders()
+        due = [r for r in reminders if float(r["at"]) <= now]
+
+        if due:
+            write_json_atomic(reminders_path(), [r for r in reminders if float(r["at"]) > now])
+
+    return due
+
+
+def remove_reminders(matching: str) -> List[Dict[str, Any]]:
+    """Drop every reminder that shares a word of substance with `matching`."""
+    words = _words(matching)
+
+    with locked("reminders"):
+        reminders = load_reminders()
+        removed = [r for r in reminders if words & _words(r["what"])]
+
+        if removed:
+            write_json_atomic(reminders_path(), [r for r in reminders if r not in removed])
+
+    return removed
+
+
+def _words(text: Any) -> set:
+    """The words of a phrase that say what it is about."""
+    plain = "".join(c if c.isalnum() else " " for c in str(text or "").lower())
+
+    return {w for w in plain.split() if len(w) > 2 and w not in ("the", "that", "this", "about", "reminder", "remind", "list", "note")}
+
+
+def _list_name(name: Any) -> str:
+    name = " ".join(str(name or "").lower().split())
+
+    # "the shopping list" and "shopping" are one list.
+    for lead in ("my ", "the "):
+        if name.startswith(lead):
+            name = name[len(lead):]
+    if name.endswith(" list"):
+        name = name[: -len(" list")]
+
+    return name[:40]
+
+
+def load_lists() -> Dict[str, List[str]]:
+    data = read_json(lists_path(), {})
+
+    return {str(k): [str(i) for i in v] for k, v in data.items() if isinstance(v, list)} if isinstance(data, dict) else {}
+
+
+def change_list(name: Any, add: Any = None, remove: Any = None, clear: bool = False) -> Optional[Tuple[str, List[str]]]:
+    """Add to a list and take from it, making it if it is new. A list left
+    empty is gone. Returns its name and what it now holds, or None if it has
+    no name or there are too many lists to start another."""
+    name = _list_name(name)
+
+    if not name:
+        return None
+
+    def items(raw: Any) -> List[str]:
+        raw = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+
+        return [" ".join(str(i).split())[:80] for i in raw if str(i).strip()]
+
+    with locked("lists"):
+        lists = load_lists()
+
+        if name not in lists and len(lists) >= LIST_MAX:
+            return None
+
+        held = [] if clear else lists.get(name, [])
+        gone = {i.lower() for i in items(remove)}
+        held = [i for i in held if i.lower() not in gone]
+
+        for item in items(add):
+            if item.lower() not in {i.lower() for i in held}:
+                held.append(item)
+
+        held = held[-LIST_ITEMS_MAX:]
+
+        if held:
+            lists[name] = held
+        else:
+            lists.pop(name, None)
+
+        write_json_atomic(lists_path(), lists)
+
+    return name, held
+
+
+def load_notes() -> List[Dict[str, Any]]:
+    data = read_json(notes_path(), [])
+
+    return [n for n in data if isinstance(n, dict) and n.get("text")] if isinstance(data, list) else []
+
+
+def add_note(text: Any, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    now = time.time() if now is None else now
+    text = " ".join(str(text or "").split())[:500]
+
+    if not text:
+        return None
+
+    with locked("notes"):
+        note = {"id": secrets.token_hex(3), "text": text, "at": now}
+        write_json_atomic(notes_path(), (load_notes() + [note])[-NOTE_MAX:])
+
+    return note
+
+
+def remove_notes(matching: str) -> List[Dict[str, Any]]:
+    """Drop every note that shares a word of substance with `matching`."""
+    words = _words(matching)
+
+    with locked("notes"):
+        notes = load_notes()
+        removed = [n for n in notes if words & _words(n["text"])]
+
+        if removed:
+            write_json_atomic(notes_path(), [n for n in notes if n not in removed])
+
+    return removed
 
 
 # ── Watches ──────────────────────────────────────────────────────────────────

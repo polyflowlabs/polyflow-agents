@@ -33,6 +33,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import protocol, store
 
 APPROVAL_KINDS = ("approval", "clarify")
+# The `source` of a card that is a reminder the person set (store.py).
+REMINDER_SOURCE = "reminder"
 
 DEFAULTS: Dict[str, Any] = {
     "budget_per_hour": 2,
@@ -226,7 +228,14 @@ class Gate:
             return Decision("drop", "duplicate")
 
         urgent_kind = p.kind in APPROVAL_KINDS
-        tier = "now" if urgent_kind else p.urgency
+        # A reminder comes at the time the person chose: it is not the agent
+        # deciding to interrupt, so it is outside the budget and quiet hours.
+        # Do not disturb, set on the device, still holds it.
+        asked = p.source == REMINDER_SOURCE
+        tier = "now" if urgent_kind or asked else p.urgency
+
+        if tier == "now" and asked:
+            return Decision("glance", "do not disturb") if dnd else Decision("now", "ok")
 
         if tier == "now":
             quiet = dnd or self.in_quiet_hours(now)
@@ -268,7 +277,7 @@ class Gate:
             state["cards"][card["id"]] = card
             state["seen"][proposal.dedupe_key] = now
 
-            if decision.tier == "now" and proposal.kind not in APPROVAL_KINDS:
+            if decision.tier == "now" and proposal.kind not in APPROVAL_KINDS and proposal.source != REMINDER_SOURCE:
                 state["interrupts"].append(now)
 
             self._cap_queue(state)
